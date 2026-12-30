@@ -1,0 +1,172 @@
+const express = require('express'), app = express(), http = require('http').createServer(app);
+const io = require('socket.io')(http);
+['index.html', 'music.mp3'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+
+// dmg, ms between shots, magazine, reserve, reload ms, spread, pellets
+const W = {
+  ar: [24, 100, 30, 120, 2100, .012, 1], smg: [17, 70, 35, 140, 1700, .022, 1],
+  shotgun: [13, 900, 6, 30, 2600, .07, 8], sniper: [85, 1400, 5, 20, 3000, .001, 1],
+  pistol: [20, 250, 12, 48, 1300, .015, 1]
+};
+const HEAL = { bandage: [3000, 20], medkit: [6000, 100], drink: [4000, 35] };
+// map boxes: x, z, width, depth, height
+const MAP = [[0,-41,82,2,6],[0,41,82,2,6],[-41,0,2,82,6],[41,0,2,82,6],
+  [-22,-20,12,10,8],[20,-22,14,8,6],[-24,18,10,14,7],[22,20,12,12,9],
+  [-6,-10,7,3,2.8],[9,6,3,8,2.8],[-12,8,6,3,2.8],[14,-6,6,3,2.8],
+  [0,0,2,2,1.2],[3,-20,2,2,1.2],[-18,-2,2,2,1.2],[5,22,2,2,1.2],[30,2,2,2,1.2],[-4,28,8,1,1.6]];
+const SPAWNS = [[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
+const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12]];
+const P = {}, R = {};
+let seq = 0;
+const H = s => [1.8, 1.2, .5][s] || 1.8;
+
+const online = () => io.emit('online', Object.values(P).map(p => ({ id: p.id, name: p.name, busy: !!p.room })));
+const members = r => r.ids.map(i => P[i]).filter(Boolean);
+const party = r => members(r).forEach(p => io.to(p.id).emit('party', { host: r.host, list: members(r).map(m => ({ id: m.id, name: m.name })) }));
+const send = (r, e, d) => members(r).forEach(p => io.to(p.id).emit(e, d));
+const ammo = w => [W[w][2], W[w][3]];
+const me = p => io.to(p.id).emit('me', { hp: p.hp, guns: p.guns, cur: p.cur, ammo: p.ammo[p.cur], heals: p.heals });
+
+// ray vs box (slab method): distance or Infinity
+function ray(o, d, min, max) {
+  let a = 0, b = Infinity;
+  for (let i = 0; i < 3; i++) {
+    let t = (min[i] - o[i]) / (d[i] || 1e-9), u = (max[i] - o[i]) / (d[i] || 1e-9);
+    a = Math.max(a, Math.min(t, u)); b = Math.min(b, Math.max(t, u));
+  }
+  return a <= b ? a : Infinity;
+}
+function spawn(r, p) {
+  const foes = members(r).filter(m => m !== p && m.hp > 0);
+  const near = s => Math.min(999, ...foes.map(f => Math.hypot(f.p[0] - s[0], f.p[2] - s[1])));
+  const s = [...SPAWNS].sort((a, b) => near(b) - near(a))[0];
+  Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
+    ammo: {}, heals: { bandage: 5, medkit: 2, drink: 3 }, busy: 0, last: 0, moved: Date.now() });
+  p.guns.forEach(g => p.ammo[g] = ammo(g));
+  io.to(p.id).emit('spawn', { p: p.p, yaw: p.yaw }); me(p);
+}
+function start(r) {
+  r.on = true; r.match = (r.match || 0) + 1;
+  r.picks = PICKS.map(k => [...k]);
+  members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0]; });
+  send(r, 'start', { map: MAP, picks: r.picks });
+  members(r).forEach(p => spawn(r, p));
+}
+function end(r, winner) { r.on = false; send(r, 'over', winner); }
+function leave(p) {
+  const r = R[p.room]; if (!r) return;
+  r.ids = r.ids.filter(i => i !== p.id); p.room = null;
+  io.to(p.id).emit('party', { list: [] });
+  if (!r.ids.length) delete R[r.key];
+  else {
+    if (r.host === p.id) r.host = r.ids[0];
+    party(r); send(r, 'feed', p.name + ' left');
+    if (r.on && r.ids.length < 2) end(r, P[r.ids[0]].name);
+  }
+  online();
+}
+// runs fn later only if the same life in the same match is still going
+function later(r, p, ms, fn) {
+  const m = r.match, life = p.safe;
+  setTimeout(() => { if (r.on && r.match === m && p.room === r.key && p.safe === life && p.hp > 0) fn(); }, ms);
+}
+
+io.on('connection', s => {
+  let p;
+  const on = (e, fn) => s.on(e, (d, cb) => { try { fn(d, cb); } catch (x) { console.error(e, x.message); } });
+  const live = () => p && R[p.room] && R[p.room].on && p.hp > 0 && R[p.room];
+  on('login', (n, cb) => {
+    n = String(n).trim().slice(0, 14);
+    if (p || !/^[\w ]{2,14}$/.test(n)) return cb('Use 2–14 letters or numbers');
+    if (Object.values(P).some(q => q.name.toLowerCase() === n.toLowerCase())) return cb('That name is taken');
+    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'] };
+    cb(); online();
+  });
+  on('load', l => { if (p && W[l[0]] && W[l[1]] && l[0] !== l[1]) p.load = [l[0], l[1]]; });
+  on('invite', id => {
+    const t = P[id]; if (!p || !t || t === p || t.room) return;
+    if (!p.room) { p.room = 'r' + ++seq; R[p.room] = { key: p.room, host: p.id, ids: [p.id], inv: new Set() }; party(R[p.room]); online(); }
+    const r = R[p.room];
+    if (r.host !== p.id || r.on || r.ids.length + r.inv.size >= 4) return;
+    r.inv.add(id); io.to(id).emit('request', { key: r.key, from: p.name });
+  });
+  on('reply', d => {
+    const r = R[d.key]; if (!p || !r || !r.inv.delete(p.id)) return;
+    if (!d.ok) { io.to(r.host).emit('note', p.name + ' declined'); if (r.ids.length === 1 && !r.inv.size) leave(P[r.host]); return; }
+    if (p.room && R[p.room].ids.length === 1) leave(p);
+    if (p.room || r.on || r.ids.length >= 4) return;
+    r.ids.push(p.id); p.room = r.key; party(r); online();
+  });
+  on('start', () => { const r = p && R[p.room]; if (r && r.host === p.id && !r.on && r.ids.length > 1) start(r); });
+  on('leave', () => p && leave(p));
+  on('move', d => {
+    const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
+    const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
+    p.moved = now; p.st = d.st; p.yaw = +d.yaw || 0;
+    const inside = MAP.some(([x, z, w, dp, h]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < h - .3);
+    if (!inside && d.p[1] >= 0 && d.p[1] < 4 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
+    else s.emit('spawn', { p: p.p });
+  });
+  on('switch', g => { if (live() && p.guns.includes(g)) { p.cur = g; p.busy = 0; me(p); } });
+  on('reload', () => {
+    const r = live(); if (!r || p.busy) return;
+    const g = p.cur, a = p.ammo[g], token = p.busy = Math.random();
+    later(r, p, W[g][4], () => {
+      if (p.busy !== token) return;
+      const n = Math.min(W[g][2] - a[0], a[1]); a[0] += n; a[1] -= n; p.busy = 0; me(p);
+    });
+  });
+  on('heal', k => {
+    const r = live(); if (!r || p.busy || !HEAL[k] || !p.heals[k] || p.hp >= 100) return;
+    const token = p.busy = Math.random();
+    s.emit('note', 'Using ' + k + ' (' + HEAL[k][0] / 1000 + 's)');
+    later(r, p, HEAL[k][0], () => {
+      if (p.busy !== token) return;
+      p.heals[k]--; p.hp = Math.min(100, p.hp + HEAL[k][1]); p.busy = 0; me(p);
+    });
+  });
+  on('pick', () => {
+    const r = live(); if (!r) return;
+    const k = r.picks.find(k => Math.hypot(k[1] - p.p[0], k[2] - p.p[2]) < 2.5 && !p.guns.includes(k[0]));
+    if (!k) return;
+    const i = p.guns.indexOf(p.cur), old = p.cur;
+    p.guns[i] = p.cur = k[0]; p.ammo[k[0]] = p.ammo[k[0]] || ammo(k[0]); k[0] = old; p.busy = 0;
+    send(r, 'picks', r.picks); me(p);
+  });
+  on('shoot', dir => {
+    const r = live(); if (!r) return;
+    const [dmg, gap, , , , spread, pellets] = W[p.cur], a = p.ammo[p.cur], now = Date.now();
+    const len = Math.hypot(...dir);
+    if (!len || !a[0] || now - p.last < gap * .85) return;
+    p.last = now; a[0]--; p.busy = 0; p.safe = Math.min(p.safe, now);
+    const o = [p.p[0], p.p[1] + H(p.st) - .15, p.p[2]];
+    send(r, 'bang', { id: p.id, w: p.cur, p: o });
+    const hits = new Map();
+    for (let n = 0; n < pellets; n++) {
+      const d = dir.map(v => v / len + (Math.random() - .5) * spread);
+      let best = Math.min(...MAP.map(([x, z, w, dp, h]) => ray(o, d, [x - w / 2, 0, z - dp / 2], [x + w / 2, h, z + dp / 2]))), hit, head;
+      for (const q of members(r)) {
+        if (q === p || q.hp <= 0 || now < q.safe) continue;
+        const [x, y, z] = q.p, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
+        if (t < best) { best = t; hit = q; head = o[1] + d[1] * t > y + H(q.st) - .35; }
+      }
+      if (hit) hits.set(hit, (hits.get(hit) || 0) + dmg * (head ? 1.7 : 1));
+    }
+    for (const [q, total] of hits) {
+      q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
+      if (q.hp) continue;
+      p.score++; send(r, 'feed', p.name + ' eliminated ' + q.name);
+      io.to(q.id).emit('note', 'Respawning in 3s');
+      const m = r.match;
+      setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
+      if (p.score >= 20) end(r, p.name);
+    }
+    if (p.room) me(p);
+  });
+  on('ping2', (_, cb) => cb());
+  s.on('disconnect', () => { if (p) { Object.values(R).forEach(r => r.inv.delete(s.id)); leave(p); delete P[s.id]; online(); } });
+});
+
+setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state',
+  members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score })))), 50);
+http.listen(process.env.PORT || 3000, () => console.log('DANGER SHOOTER running'));
