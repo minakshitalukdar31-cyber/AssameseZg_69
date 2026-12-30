@@ -1,0 +1,311 @@
+<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>DANGER SHOOTER</title>
+<style>
+*{box-sizing:border-box;margin:0;user-select:none;-webkit-user-select:none;touch-action:none}
+body{overflow:hidden;background:#000;color:#fff;font:600 13px system-ui}
+canvas{display:block}
+.a{position:absolute}
+.box{background:#10151bbb;border:1px solid #ffffff44;border-radius:6px;padding:6px 10px}
+button,select,input{font:inherit;color:#fff;background:#10151bcc;border:1px solid #fff6;border-radius:6px;padding:8px 12px}
+.r{border-radius:50%;width:56px;height:56px;padding:0}
+#login,#over{inset:0;display:grid;place-content:center;gap:10px;text-align:center;background:#000a}
+#lobby{right:8px;top:8px;bottom:8px;width:240px;overflow:auto;touch-action:pan-y;display:flex;flex-direction:column;gap:8px}
+#lobby *{touch-action:pan-y}
+#hud{inset:0;pointer-events:none}
+#hud button,#joy{pointer-events:auto}
+#look{inset:0}
+[hidden]{display:none!important}
+</style>
+<div id="look" class="a"></div>
+
+<div id="hud" hidden>
+  <canvas id="map" class="a box" width="110" height="110" style="left:8px;top:8px;padding:0"></canvas>
+  <div id="cards" class="a" style="left:8px;top:124px"></div>
+  <div id="compass" class="a box" style="left:50%;top:6px;transform:translateX(-50%)"></div>
+  <div id="stats" class="a box" style="right:8px;top:6px"></div>
+  <div id="feed" class="a" style="right:8px;top:42px;text-align:right"></div>
+  <div id="scope" class="a" hidden style="inset:0;background:radial-gradient(circle,transparent 36vh,#000 37vh)">
+    <div class="a" style="left:50%;top:14vh;bottom:14vh;width:1px;background:#000"></div>
+    <div class="a" style="top:50%;left:calc(50% - 36vh);width:72vh;height:1px;background:#000"></div>
+    <div class="a" style="left:calc(50% - 2px);top:calc(50% - 2px);width:4px;height:4px;background:red"></div>
+  </div>
+  <div id="cross" class="a" style="left:50%;top:50%;transform:translate(-50%,-50%);font-size:26px">＋</div>
+  <div id="guns" class="a" style="right:8px;top:28%;display:flex;gap:6px"></div>
+  <div id="joy" class="a r box" style="left:30px;bottom:30px;width:120px;height:120px"><div id="knob" class="a r" style="left:31px;top:31px;background:#fff6"></div></div>
+  <button id="sprint" class="a r" style="left:165px;bottom:40px">Run</button>
+  <button id="fire" class="a r" style="right:90px;bottom:80px;width:84px;height:84px">Fire</button>
+  <button id="bscope" class="a r" style="right:12px;bottom:150px">1x</button>
+  <button id="jump" class="a r" style="right:12px;bottom:84px">Jump</button>
+  <button id="prone" class="a r" style="right:12px;bottom:16px">Prone</button>
+  <button id="crouch" class="a r" style="right:76px;bottom:12px">Crouch</button>
+  <button id="reload" class="a r" style="right:140px;bottom:12px">Reload</button>
+  <button id="pick" class="a" style="right:190px;top:52%">Pick up gun</button>
+  <div class="a" style="left:50%;bottom:6px;transform:translateX(-50%);text-align:center;width:240px">
+    <div id="heals"></div><div style="background:#0008;height:10px;margin-top:4px"><div id="bar" style="background:#fff;height:10px"></div></div><div id="hp"></div>
+  </div>
+</div>
+
+<div id="lobby" class="a" hidden>
+  <b style="font-size:20px">DANGER SHOOTER</b>
+  <div>Loadout <select id="g1"></select> <select id="g2"></select></div>
+  <div><button id="mute">Mute music</button> <button id="quality">Graphics: high</button></div>
+  <div id="party" class="box"></div>
+  <button id="start">Start match</button>
+  <b>Online players</b><div id="online"></div>
+</div>
+<div id="requests" class="a" style="left:8px;top:8px"></div>
+<div id="note" class="a" style="left:50%;top:28%;transform:translateX(-50%);pointer-events:none"></div>
+<div id="over" class="a" hidden><h1 id="winner"></h1><div id="board"></div><button id="again">Rematch</button><button id="back">Return to lobby</button></div>
+<form id="login" class="a"><h1>DANGER SHOOTER</h1><input id="name" placeholder="Username" maxlength="14"><button>Sign in</button><div id="err"></div></form>
+<audio id="music" src="music.mp3" loop></audio>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $ = id => document.getElementById(id), io_ = io(), emit = (e, d, c) => io_.emit(e, d, c);
+const GUNS = { ar: [100, .012, 160, .18], smg: [70, .008, 230, .12], shotgun: [900, .05, 90, .4], sniper: [1400, .07, 70, .6], pistol: [250, .02, 300, .1] }; // gap, recoil, pitch, sound length
+
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9fb0bd); scene.fog = new THREE.Fog(0x9fb0bd, 30, 110);
+const cam = new THREE.PerspectiveCamera(75, 1, .05, 200); cam.rotation.order = 'YXZ'; scene.add(cam);
+const gl = new THREE.WebGLRenderer({ antialias: true }); document.body.prepend(gl.domElement);
+gl.shadowMap.enabled = true; gl.shadowMap.type = THREE.PCFSoftShadowMap;
+const resize = () => { gl.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); };
+onresize = resize; gl.setPixelRatio(Math.min(devicePixelRatio, 1.5)); resize();
+scene.add(new THREE.HemisphereLight(0xdde8ff, 0x554433, 1.6));
+const sun = new THREE.DirectionalLight(0xffe2b8, 2); sun.position.set(30, 50, 15); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45 }); scene.add(sun);
+
+function tex(color) {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  g.fillStyle = color; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 2500; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? '0,0,0' : '255,255,255'},.09)`; g.fillRect(Math.random() * 128, Math.random() * 128, 3, 3); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function box(w, h, d, mat, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat.isMaterial ? mat : new THREE.MeshStandardMaterial({ color: mat }));
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
+}
+const gt = tex('#6d675c'); gt.repeat.set(20, 20);
+box(82, 1, 82, new THREE.MeshStandardMaterial({ map: gt }), 0, -.5, 0);
+const mats = ['#8a847a', '#7d4a38', '#8d6a3c'].map(c => new THREE.MeshStandardMaterial({ map: tex(c), roughness: .9 }));
+const grass = new THREE.InstancedMesh(new THREE.ConeGeometry(.12, .5, 4), new THREE.MeshStandardMaterial({ color: 0x657a3a }), 900), o3 = new THREE.Object3D();
+for (let i = 0; i < 900; i++) { o3.position.set(Math.random() * 78 - 39, .2, Math.random() * 78 - 39); o3.updateMatrix(); grass.setMatrixAt(i, o3.matrix); }
+scene.add(grass);
+const puffs = [...Array(36)].map((_, i) => {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(.6, 8, 6), new THREE.MeshBasicMaterial({ color: 0x333333, transparent: true, depthWrite: false }));
+  m.userData = { x: [-10, 16, 2][i % 3], z: [-16, 2, 14][i % 3], a: i / 36 }; scene.add(m); return m;
+});
+
+function soldier() {
+  const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
+  box(.2, .8, .25, 0x3c4232, -.15, .4, 0, body); box(.2, .8, .25, 0x3c4232, .15, .4, 0, body);
+  box(.6, .65, .35, 0x56603f, 0, 1.12, 0, body); box(.3, .3, .3, 0xc08a66, 0, 1.6, 0, body);
+  box(.36, .14, .36, 0x3c4232, 0, 1.76, 0, body); box(.08, .12, .8, 0x171717, .2, 1.15, -.4, body);
+  g.userData.body = body; scene.add(g); return g;
+}
+const view = new THREE.Group(); cam.add(view);
+box(.09, .12, .5, 0x222222, .22, -.22, -.55, view); box(.04, .04, .35, 0x111111, .22, -.19, -.95, view); box(.07, .2, .1, 0x333333, .22, -.34, -.45, view);
+const flash = new THREE.PointLight(0xffaa33, 0, 8); scene.add(flash);
+
+let map = [], picks = [], pickMeshes = [], others = {}, state = [], my = {}, myId, party = { list: [] }, playing = false;
+let pos = [0, 0, 0], yaw = 0, pitch = 0, vy = 0, stance = 0, zoom = 1, firing = false, sprint = false, lastShot = 0, ping = 0, muted = false;
+const keys = {}, joy = { x: 0, y: 0 };
+
+let ac;
+function sound(p, pitchHz, len) {
+  if (!ac) return;
+  const b = ac.createBuffer(1, ac.sampleRate * len, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), n = ac.createPanner(); s.buffer = b;
+  f.frequency.value = pitchHz * 12; n.refDistance = 4; n.panningModel = 'HRTF';
+  n.positionX.value = p[0]; n.positionY.value = p[1]; n.positionZ.value = p[2];
+  s.connect(f).connect(n).connect(ac.destination); s.start();
+}
+const music = $('music');
+addEventListener('pointerdown', () => { ac = ac || new AudioContext(); ac.resume(); if (!playing && !muted) music.play().catch(() => {}); });
+$('mute').onclick = () => { muted = !muted; muted ? music.pause() : music.play(); $('mute').textContent = muted ? 'Play music' : 'Mute music'; };
+$('quality').onclick = () => {
+  const low = sun.castShadow; sun.castShadow = !low; grass.visible = !low;
+  gl.setPixelRatio(low ? .8 : Math.min(devicePixelRatio, 1.5)); resize(); $('quality').textContent = 'Graphics: ' + (low ? 'low' : 'high');
+};
+
+// lobby
+for (const id of ['g1', 'g2']) { $(id).innerHTML = Object.keys(GUNS).map(g => `<option>${g}</option>`).join(''); $(id).onchange = () => emit('load', [$('g1').value, $('g2').value]); }
+$('g2').value = 'pistol';
+$('login').onsubmit = e => { e.preventDefault(); emit('login', $('name').value, err => {
+  if (err) return $('err').textContent = err;
+  myId = io_.id; $('login').hidden = true; $('lobby').hidden = false;
+}); };
+function button(text, fn, parent, down) { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; b.onpointerdown = down; parent.append(b); return b; }
+io_.on('online', list => {
+  $('online').replaceChildren();
+  list.filter(p => p.id !== myId).forEach(p => {
+    const row = document.createElement('div'); row.textContent = p.name + ' '; $('online').append(row);
+    button(p.busy ? 'In a party' : 'Send Play Request', () => emit('invite', p.id), row).disabled = p.busy;
+  });
+});
+let dolls = [];
+io_.on('party', d => {
+  party = d; $('party').textContent = d.list.length ? 'Party: ' + d.list.map(p => p.name).join(', ') : 'No party yet. Invite up to 3.';
+  dolls.forEach(x => scene.remove(x));
+  dolls = Array.from({ length: Math.max(1, d.list.length) }, (_, i) => { const s = soldier(); s.position.set([0, -1.3, 1.3, 2.6][i], 0, 12); s.rotation.y = .3; s.visible = !playing; return s; });
+  $('start').disabled = $('again').disabled = !(d.host === myId && d.list.length > 1);
+});
+$('start').disabled = true;
+dolls = [soldier()]; dolls[0].position.set(0, 0, 12); dolls[0].rotation.y = .3;
+io_.on('request', q => {
+  const d = document.createElement('div'); d.className = 'box'; d.textContent = q.from + ' wants to play '; $('requests').append(d);
+  button('Accept', () => { emit('reply', { key: q.key, ok: true }); d.remove(); }, d);
+  button('Decline', () => { emit('reply', { key: q.key, ok: false }); d.remove(); }, d);
+});
+$('start').onclick = $('again').onclick = () => emit('start');
+function toLobby() { playing = false; document.exitPointerLock?.(); $('hud').hidden = $('over').hidden = true; $('lobby').hidden = false; view.visible = false; dolls.forEach(d => d.visible = true); clear(); if (!muted) music.play().catch(() => {}); }
+$('back').onclick = () => { emit('leave'); toLobby(); };
+function clear() { Object.values(others).forEach(o => scene.remove(o)); others = {}; state = []; }
+
+// match
+const note = t => { $('note').textContent = t; setTimeout(() => $('note').textContent = '', 2500); };
+io_.on('note', note);
+let walls = [];
+function showPicks() {
+  pickMeshes.forEach(m => scene.remove(m));
+  pickMeshes = picks.map(k => box(.9, .2, .25, 0xffc526, k[1], .5, k[2]));
+}
+io_.on('start', d => {
+  map = d.map; picks = d.picks; walls.forEach(w => scene.remove(w));
+  walls = map.map(([x, z, w, dp, h]) => box(w, h, dp, mats[h < 2 ? 2 : h < 3 ? 1 : 0], x, h / 2, z));
+  showPicks(); clear(); playing = true; music.pause(); view.visible = true; dolls.forEach(d => d.visible = false);
+  $('lobby').hidden = $('over').hidden = true; $('hud').hidden = false; $('feed').textContent = '';
+});
+io_.on('spawn', d => { pos = [...d.p]; if (d.yaw !== undefined) { yaw = d.yaw; pitch = vy = stance = 0; setZoom(1); } });
+io_.on('picks', p => { picks = p; showPicks(); });
+io_.on('me', d => {
+  my = d; $('hp').textContent = `HP ${d.hp}/100`; $('bar').style.width = d.hp + '%';
+  $('guns').replaceChildren(); d.guns.forEach(g => button(g + (g === d.cur ? ` ${d.ammo[0]}/${d.ammo[1]}` : ''), null, $('guns'), () => emit('switch', g)).style.borderColor = g === d.cur ? '#fc5' : '');
+  $('heals').replaceChildren(); Object.entries(d.heals).forEach(([k, n]) => button(`${k} ${n}`, null, $('heals'), () => emit('heal', k)));
+});
+io_.on('state', s => {
+  state = s;
+  for (const p of s) {
+    if (p.id === myId) continue;
+    const o = others[p.id] ||= soldier();
+    o.visible = p.hp > 0; o.userData.to = p.p; o.rotation.y = p.yaw;
+    o.userData.body.scale.y = p.st === 1 ? .66 : 1; o.userData.body.rotation.x = p.st === 2 ? -1.45 : 0;
+  }
+  Object.keys(others).forEach(id => { if (!s.some(p => p.id === id)) { scene.remove(others[id]); delete others[id]; } });
+  const card = p => `<div class="box">${p.name}: ${p.score} <progress max="100" value="${p.hp}" style="width:50px"></progress></div>`;
+  $('cards').innerHTML = [...s].sort((a, b) => b.score - a.score).map(card).join('');
+  const k = s.find(p => p.id === myId)?.score || 0;
+  $('stats').textContent = `Alive ${s.filter(p => p.hp > 0).length}  Kills ${k}  ${ping} ms`;
+});
+io_.on('feed', t => { const d = document.createElement('div'); d.className = 'box'; d.textContent = t; $('feed').append(d); setTimeout(() => d.remove(), 4000); });
+io_.on('bang', d => {
+  sound(d.p, GUNS[d.w][2], GUNS[d.w][3]); flash.position.set(...d.p); 
+  if (d.id === myId) { pitch += GUNS[d.w][1]; flash.position.add(new THREE.Vector3(0, 0, -1).applyEuler(cam.rotation)); }
+  flash.intensity = 25;
+});
+io_.on('hit', () => { $('cross').style.color = 'red'; setTimeout(() => $('cross').style.color = '', 120); });
+io_.on('hurt', () => { document.body.style.boxShadow = ''; $('hud').style.boxShadow = 'inset 0 0 80px red'; setTimeout(() => $('hud').style.boxShadow = '', 200); });
+io_.on('over', w => {
+  playing = false; firing = false; document.exitPointerLock?.(); $('winner').textContent = w + ' wins';
+  $('board').textContent = [...state].sort((a, b) => b.score - a.score).map(p => `${p.name} ${p.score}`).join(' | ');
+  $('over').hidden = false; $('hud').hidden = true;
+});
+io_.on('disconnect', () => { note('Connection lost. Reloading…'); setTimeout(() => location.reload(), 2000); });
+setInterval(() => { const t = Date.now(); emit('ping2', 0, () => ping = Date.now() - t); }, 2000);
+
+// controls
+function setZoom(z) {
+  zoom = z; cam.fov = 2 * Math.atan(Math.tan(75 * Math.PI / 360) / z) * 180 / Math.PI; cam.updateProjectionMatrix();
+  $('bscope').textContent = z + 'x'; $('scope').hidden = z === 1; $('cross').hidden = z !== 1; view.visible = playing && z === 1;
+}
+const cycle = () => setZoom([1, 2, 4, 6, 8, 10][([1, 2, 4, 6, 8, 10].indexOf(zoom) + 1) % 6]);
+const jump = () => { if (stance) stance = 0; else if (vy === 0) vy = 5.5; };
+const press = (id, down, up) => {
+  const e = $(id);
+  e.onpointerdown = ev => { ev.preventDefault(); down(ev); };
+  e.onpointerup = e.onpointercancel = () => up?.();
+};
+press('bscope', cycle); press('jump', jump);
+press('crouch', () => stance = stance === 1 ? 0 : 1); press('prone', () => stance = stance === 2 ? 0 : 2);
+press('reload', () => emit('reload')); press('pick', () => emit('pick'));
+press('sprint', () => { sprint = !sprint; $('sprint').style.background = sprint ? '#c80' : ''; });
+const turn = (dx, dy) => { yaw -= dx * .005 / zoom; pitch = Math.max(-1.4, Math.min(1.4, pitch - dy * .005 / zoom)); };
+// swiping on the empty screen or on the fire button aims
+function drag(el, start, stop) {
+  let id, x, y;
+  el.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' || id !== undefined) return; id = e.pointerId; x = e.clientX; y = e.clientY; el.setPointerCapture(id); start?.(); });
+  el.addEventListener('pointermove', e => { if (e.pointerId !== id) return; turn(e.clientX - x, e.clientY - y); x = e.clientX; y = e.clientY; });
+  el.addEventListener('lostpointercapture', () => { id = undefined; stop?.(); });
+}
+drag($('look')); drag($('fire'), () => firing = true, () => firing = false);
+let jid;
+const stick = e => {
+  if (e.pointerId !== jid) return;
+  const r = $('joy').getBoundingClientRect();
+  let x = (e.clientX - r.left - 60) / 45, y = (e.clientY - r.top - 60) / 45; const l = Math.max(1, Math.hypot(x, y));
+  joy.x = x / l; joy.y = y / l; $('knob').style.transform = `translate(${joy.x * 35}px,${joy.y * 35}px)`;
+};
+$('joy').onpointerdown = e => { jid = e.pointerId; $('joy').setPointerCapture(jid); stick(e); };
+$('joy').onpointermove = stick;
+$('joy').onlostpointercapture = () => { jid = undefined; joy.x = joy.y = 0; $('knob').style.transform = ''; };
+$('look').addEventListener('mousedown', e => {
+  if (!playing) return;
+  if (!document.pointerLockElement) return $('look').requestPointerLock?.();
+  if (e.button === 2) cycle(); else firing = true;
+});
+addEventListener('mouseup', () => firing = false);
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('mousemove', e => { if (document.pointerLockElement) turn(e.movementX * .5, e.movementY * .5); });
+addEventListener('keydown', e => {
+  if (!playing || e.repeat) return; keys[e.code] = true;
+  ({ Space: jump, KeyC: () => stance = stance === 1 ? 0 : 1, KeyZ: () => stance = stance === 2 ? 0 : 2, KeyQ: cycle,
+    KeyR: () => emit('reload'), KeyF: () => emit('pick'), Digit1: () => emit('switch', my.guns[0]), Digit2: () => emit('switch', my.guns[1]),
+    Digit4: () => emit('heal', 'bandage'), Digit5: () => emit('heal', 'medkit'), Digit6: () => emit('heal', 'drink') })[e.code]?.();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+const blocked = (x, z, y) => map.some(([bx, bz, w, d, h]) => Math.abs(x - bx) < w / 2 + .35 && Math.abs(z - bz) < d / 2 + .35 && y < h - .05);
+const floor = () => Math.max(0, ...map.filter(([bx, bz, w, d, h]) => Math.abs(pos[0] - bx) < w / 2 + .35 && Math.abs(pos[2] - bz) < d / 2 + .35 && pos[1] >= h - .05).map(b => b[4]));
+const mm = $('map').getContext('2d');
+function minimap() {
+  mm.clearRect(0, 0, 110, 110);
+  mm.fillStyle = '#888'; map.forEach(([x, z, w, d]) => mm.fillRect(55 + (x - w / 2) * 1.3, 55 + (z - d / 2) * 1.3, w * 1.3, d * 1.3));
+  mm.fillStyle = '#fc5'; picks.forEach(k => mm.fillRect(53 + k[1] * 1.3, 53 + k[2] * 1.3, 4, 4));
+  mm.save(); mm.translate(55 + pos[0] * 1.3, 55 + pos[2] * 1.3); mm.rotate(-yaw);
+  mm.fillStyle = '#fff'; mm.beginPath(); mm.moveTo(0, -7); mm.lineTo(5, 5); mm.lineTo(-5, 5); mm.fill(); mm.restore();
+}
+let prev = performance.now(), sent = 0;
+gl.setAnimationLoop(t => {
+  const dt = Math.min((t - prev) / 1000, .05); prev = t;
+  puffs.forEach(m => { const a = (m.userData.a + t / 7000) % 1; m.position.set(m.userData.x + a * 2, a * 9, m.userData.z); m.scale.setScalar(.4 + a * 2); m.material.opacity = .4 * (1 - a); });
+  flash.intensity *= .6;
+  if (playing) {
+    const alive = my.hp > 0;
+    if (alive) {
+      const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) - joy.y + (sprint && !joy.y ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + joy.x;
+      const running = (sprint || keys.ShiftLeft) && f > 0 && !stance;
+      const v = (running ? 8 : [5, 2.6, 1.1][stance]) * dt / Math.max(1, Math.hypot(f, s));
+      const nx = pos[0] + (-Math.sin(yaw) * f + Math.cos(yaw) * s) * v, nz = pos[2] + (-Math.cos(yaw) * f - Math.sin(yaw) * s) * v;
+      if (!blocked(nx, pos[2], pos[1])) pos[0] = nx;
+      if (!blocked(pos[0], nz, pos[1])) pos[2] = nz;
+      vy -= 15 * dt; pos[1] += vy * dt; const g = floor(); if (pos[1] <= g) { pos[1] = g; vy = 0; }
+    }
+    cam.position.set(pos[0], pos[1] + (alive ? [1.65, 1.05, .35][stance] : .2), pos[2]); cam.rotation.set(pitch, yaw, 0);
+    if (firing && alive && my.cur && t - lastShot >= GUNS[my.cur][0]) { lastShot = t; emit('shoot', cam.getWorldDirection(new THREE.Vector3()).toArray()); }
+    if (t - sent > 50) { sent = t; emit('move', { p: pos, yaw, st: stance }); }
+    $('pick').hidden = !picks.some(k => Math.hypot(k[1] - pos[0], k[2] - pos[2]) < 2.5 && !my.guns?.includes(k[0]));
+    const deg = Math.round((-yaw * 180 / Math.PI % 360 + 360) % 360);
+    $('compass').textContent = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8] + ' ' + deg + '°';
+    minimap();
+  } else {
+    view.visible = false;
+    cam.position.set(Math.sin(t / 5000) * 2.5, 2, 7.5 + Math.cos(t / 7000)); cam.lookAt(.5, 1.1, 12);
+  }
+  for (const o of Object.values(others)) if (o.userData.to) o.position.lerp(new THREE.Vector3(...o.userData.to), .35);
+  const l = ac?.listener;
+  if (l?.positionX) { const d = cam.getWorldDirection(new THREE.Vector3()); l.positionX.value = cam.position.x; l.positionY.value = cam.position.y; l.positionZ.value = cam.position.z; l.forwardX.value = d.x; l.forwardY.value = d.y; l.forwardZ.value = d.z; }
+  gl.render(scene, cam);
+});
+</script>
