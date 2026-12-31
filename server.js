@@ -1,6 +1,6 @@
 const express = require('express'), app = express(), http = require('http').createServer(app);
 const io = require('socket.io')(http);
-['index.html', 'music.mp3'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+['index.html', 'music.mp3', 'lobby.png'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
 
 // dmg, ms between shots, magazine, reserve, reload ms, spread, pellets
 const W = {
@@ -10,10 +10,25 @@ const W = {
 };
 const HEAL = { bandage: [3000, 20], medkit: [6000, 100], drink: [4000, 35] };
 // map boxes: x, z, width, depth, height
-const MAP = [[0,-41,82,2,6],[0,41,82,2,6],[-41,0,2,82,6],[41,0,2,82,6],
-  [-22,-20,12,10,8],[20,-22,14,8,6],[-24,18,10,14,7],[22,20,12,12,9],
-  [-6,-10,7,3,2.8],[9,6,3,8,2.8],[-12,8,6,3,2.8],[14,-6,6,3,2.8],
-  [0,0,2,2,1.2],[3,-20,2,2,1.2],[-18,-2,2,2,1.2],[5,22,2,2,1.2],[30,2,2,2,1.2],[-4,28,8,1,1.6]];
+const MAP = [[0,-41,82,2,1.2],[0,41,82,2,1.2],[-41,0,2,82,1.2],[41,0,2,82,1.2],
+  [0,0,20,16,.8],[0,8.5,4,1,.4],[0,-8.5,4,1,.4],[-10.5,0,1,4,.4],[10.5,0,1,4,.4],[0,-4,4,4,14,.8]];
+[[-14,-30],[12,-30],[-36,-12],[36,12],[-12,33],[14,33],[-15,14],[15,-14]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
+// wall with a doorway or window in the middle
+function wall(x, z, len, alongX, y, door, m) {
+  const gap = 1.8, side = (len - gap) / 2;
+  const add = (off, l, h, dy) => MAP.push(alongX ? [x + off, z, l, .4, h, y + dy, m] : [x, z + off, .4, l, h, y + dy, m]);
+  add(-(gap + side) / 2, side, 3, 0); add((gap + side) / 2, side, 3, 0); add(0, gap, .6, 2.4);
+  if (!door) add(0, gap, 1.1, 0);
+}
+const HOUSES = [[-24,-22,'plaster',0],[24,-22,'stone',1],[-24,22,'stone',0],[24,22,'plaster',1],[0,26,'plaster',0]];
+HOUSES.forEach(([x, z, m]) => {
+  for (const y of [0, 3]) {
+    wall(x, z + 4, 10, true, y, !y, m); wall(x, z - 4, 10, true, y, false, m);
+    wall(x - 5, z, 7.6, false, y, false, m); wall(x + 5, z, 7.6, false, y, false, m);
+  }
+  MAP.push([x + 2.2, z, 5.2, 7.6, .2, 2.8, 'wood']);
+  for (let i = 1; i <= 8; i++) MAP.push([x - 4.8 + i * .55, z - 2.8, .55, 1.6, i * .375, 0, 'wood']);
+});
 const SPAWNS = [[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
 const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12]];
 const P = {}, R = {};
@@ -49,7 +64,7 @@ function start(r) {
   r.on = true; r.match = (r.match || 0) + 1;
   r.picks = PICKS.map(k => [...k]);
   members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0]; });
-  send(r, 'start', { map: MAP, picks: r.picks });
+  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES });
   members(r).forEach(p => spawn(r, p));
 }
 function end(r, winner) { r.on = false; send(r, 'over', winner); }
@@ -79,9 +94,10 @@ io.on('connection', s => {
     n = String(n).trim().slice(0, 14);
     if (p || !/^[\w ]{2,14}$/.test(n)) return cb('Use 2–14 letters or numbers');
     if (Object.values(P).some(q => q.name.toLowerCase() === n.toLowerCase())) return cb('That name is taken');
-    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'] };
+    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'], char: 'arisha' };
     cb(); online();
   });
+  on('char', c => { if (p) p.char = c === 'vipul' ? 'vipul' : 'arisha'; });
   on('load', l => { if (p && W[l[0]] && W[l[1]] && l[0] !== l[1]) p.load = [l[0], l[1]]; });
   on('invite', id => {
     const t = P[id]; if (!p || !t || t === p || t.room) return;
@@ -102,15 +118,16 @@ io.on('connection', s => {
   on('move', d => {
     const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
     const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
-    p.moved = now; p.st = d.st; p.yaw = +d.yaw || 0;
-    const inside = MAP.some(([x, z, w, dp, h]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < h - .3);
-    if (!inside && d.p[1] >= 0 && d.p[1] < 4 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
+    p.moved = now; p.st = d.st; p.j = !!d.j; p.yaw = +d.yaw || 0;
+    const inside = MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
+    if (!inside && d.p[1] >= 0 && d.p[1] < 8 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
     else s.emit('spawn', { p: p.p });
   });
   on('switch', g => { if (live() && p.guns.includes(g)) { p.cur = g; p.busy = 0; me(p); } });
   on('reload', () => {
     const r = live(); if (!r || p.busy) return;
     const g = p.cur, a = p.ammo[g], token = p.busy = Math.random();
+    send(r, 'rl', [p.id, W[g][4]]);
     later(r, p, W[g][4], () => {
       if (p.busy !== token) return;
       const n = Math.min(W[g][2] - a[0], a[1]); a[0] += n; a[1] -= n; p.busy = 0; me(p);
@@ -144,7 +161,7 @@ io.on('connection', s => {
     const hits = new Map();
     for (let n = 0; n < pellets; n++) {
       const d = dir.map(v => v / len + (Math.random() - .5) * spread);
-      let best = Math.min(...MAP.map(([x, z, w, dp, h]) => ray(o, d, [x - w / 2, 0, z - dp / 2], [x + w / 2, h, z + dp / 2]))), hit, head;
+      let best = Math.min(...MAP.map(([x, z, w, dp, h, y = 0]) => ray(o, d, [x - w / 2, y, z - dp / 2], [x + w / 2, y + h, z + dp / 2]))), hit, head;
       for (const q of members(r)) {
         if (q === p || q.hp <= 0 || now < q.safe) continue;
         const [x, y, z] = q.p, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
@@ -155,7 +172,7 @@ io.on('connection', s => {
     for (const [q, total] of hits) {
       q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
       if (q.hp) continue;
-      p.score++; send(r, 'feed', p.name + ' eliminated ' + q.name);
+      p.score++; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
       io.to(q.id).emit('note', 'Respawning in 3s');
       const m = r.match;
       setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
@@ -168,5 +185,5 @@ io.on('connection', s => {
 });
 
 setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state',
-  members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score })))), 50);
+  members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j })))), 50);
 http.listen(process.env.PORT || 3000, () => console.log('DANGER SHOOTER running'));
