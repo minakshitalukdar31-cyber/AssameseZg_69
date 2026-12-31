@@ -1,6 +1,7 @@
 const express = require('express'), app = express(), http = require('http').createServer(app);
 const io = require('socket.io')(http);
-['index.html', 'music.mp3', 'lobby.png'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+['manifest.json', 'icon-192.png', 'icon-512.png'].forEach(f => app.get('/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+['index.html', 'music.mp3', 'manifest.json', 'icon-192.png', 'icon-512.png', 'lobby.png'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
 
 // dmg, ms between shots, magazine, reserve, reload ms, spread, pellets
 const W = {
@@ -10,7 +11,7 @@ const W = {
 };
 const HEAL = { bandage: [3000, 20], medkit: [6000, 100], drink: [4000, 35] };
 // map boxes: x, z, width, depth, height
-const MAP = [[0,-41,82,2,1.2],[0,41,82,2,1.2],[-41,0,2,82,1.2],[41,0,2,82,1.2],
+const MAP = [[0,-131,82,2,1.2],[0,41,82,2,1.2],[-41,-45,2,174,1.2],[41,-45,2,174,1.2],
   [0,0,20,16,.8],[0,8.5,4,1,.4],[0,-8.5,4,1,.4],[-10.5,0,1,4,.4],[10.5,0,1,4,.4],[0,-4,4,4,14,.8]];
 [[-14,-30],[12,-30],[-36,-12],[36,12],[-12,33],[14,33],[-15,14],[15,-14]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
 // wall with a doorway or window in the middle
@@ -20,7 +21,8 @@ function wall(x, z, len, alongX, y, door, m) {
   add(-(gap + side) / 2, side, 3, 0); add((gap + side) / 2, side, 3, 0); add(0, gap, .6, 2.4);
   if (!door) add(0, gap, 1.1, 0);
 }
-const HOUSES = [[-24,-22,'plaster',0],[24,-22,'stone',1],[-24,22,'stone',0],[24,22,'plaster',1],[0,26,'plaster',0]];
+const HOUSES = [[-24,-22,'plaster',0],[24,-22,'stone',1],[-24,22,'stone',0],[24,22,'plaster',1],[0,26,'plaster',0],
+  [-18,-62,'plaster',2],[18,-62,'stone',3],[-18,-116,'stone',3],[18,-116,'plaster',2]];
 HOUSES.forEach(([x, z, m]) => {
   for (const y of [0, 3]) {
     wall(x, z + 4, 10, true, y, !y, m); wall(x, z - 4, 10, true, y, false, m);
@@ -29,8 +31,14 @@ HOUSES.forEach(([x, z, m]) => {
   MAP.push([x + 2.2, z, 5.2, 7.6, .2, 2.8, 'wood']);
   for (let i = 1; i <= 8; i++) MAP.push([x - 4.8 + i * .55, z - 2.8, .55, 1.6, i * .375, 0, 'wood']);
 });
-const SPAWNS = [[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
-const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12]];
+// Saraighat Bridge: railings, truss posts, trees, rocks, fences; the river is only crossable on the bridge
+for (const x of [-3.2, 3.2]) { MAP.push([x, -89, .3, 30, 1.1, 0, 'rail']); for (let z = -104; z <= -74; z += 6) MAP.push([x, z, .4, .4, 5, 0, 'rail']); }
+[[-10,-45],[11,-50],[-30,-50],[31,-48],[-33,-72],[33,-74],[-9,-74],[10,-73],[-30,-104],[30,-104],[-9,-108],[9,-122],[-33,-127],[33,-127]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
+[[-6,-56],[8,-68],[-25,-75],[26,-103],[-12,-103],[7,-112]].forEach(([x, z]) => MAP.push([x, z, 1.8, 1.8, 1.1, 0, 'rock']));
+MAP.push([-11,-60,.2,12,.9,0,'wood'], [11,-62,.2,8,.9,0,'wood'], [-28,-107,10,.2,.9,0,'wood'], [28,-107,10,.2,.9,0,'wood']);
+const river = (x, z) => z > -100 && z < -78 && Math.abs(x) > 2.8 && !(x > 18.3 && x < 21.7 && z > -84);
+const SPAWNS = [[-32,-56],[32,-68],[-30,-120],[30,-120],[0,-60],[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
+const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115]];
 const P = {}, R = {};
 let seq = 0;
 const H = s => [1.8, 1.2, .5][s] || 1.8;
@@ -119,7 +127,7 @@ io.on('connection', s => {
     const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
     const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
     p.moved = now; p.st = d.st; p.j = !!d.j; p.yaw = +d.yaw || 0;
-    const inside = MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
+    const inside = river(d.p[0], d.p[2]) || MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
     if (!inside && d.p[1] >= 0 && d.p[1] < 8 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
     else s.emit('spawn', { p: p.p });
   });
