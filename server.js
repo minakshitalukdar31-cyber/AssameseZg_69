@@ -65,6 +65,20 @@ const SPAWNS = [[-41,46],[-70,100],[41,46],[74,100],[-30,176],[-74,130],[45,176]
 const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115],['sniper',-41,95],['smg',41,70],['ar',-50,152],['shotgun',22,126]];
 // cars: type (0 sports, 1 SUV, 2 hatchback), x, z, heading
 const CARS = [[0,-12,24,0],[1,30,8,0],[2,-30,-8,0],[1,0,-66,0],[0,-8,-115,0],[1,6,52,0],[2,-6,100,0],[0,40,122,0]];
+// loot: type, x, z (inside houses, around Mumbai Gate, in Tata Steel & Logistics)
+const LOOT = [['vest',-22,-21],['helmet',26,-21],['medkit',-22,23],['bandage',26,23],['drink',2,27],['vest',-16,-61],['helmet',20,-61],['medkit',-16,-115],['bandage',20,-115],
+  ['vest',41,72],['helmet',33,76],['medkit',49,76],['drink',41,85],['vest',18,125],['helmet',26,125],['medkit',22,123],['bandage',50,130],['drink',50,158]];
+const ARMOR = { vest: 50, helmet: 30 }, ITEM = { medkit: 'medkit', bandage: 'bandage', drink: 'drink' };
+// helmet soaks head damage, vest soaks body damage, until they break
+function hurt(q, body, head) {
+  let total = body + head;
+  for (const [k, dmg, part] of [['helmet', head, .5], ['vest', body, .4]]) {
+    if (!q[k] || !dmg) continue;
+    const soak = Math.min(q[k], dmg * part); q[k] -= soak; total -= soak;
+    if (q[k] < .5) { q[k] = 0; io.to(q.id).emit('broke', k); }
+  }
+  q.hp = Math.max(0, Math.round(q.hp - total));
+}
 const P = {}, R = {};
 const solid = (x, z) => Math.abs(x) > (z > 41 ? 81 : 39.5) || z > 180 || z < -129.5 || river(x, z) || MAP.some(b => Math.abs(x - b[0]) < b[2] / 2 && Math.abs(z - b[1]) < b[3] / 2 && (b[5] || 0) + b[4] > .45 && (b[5] || 0) < 1.6);
 function freeCar(r, p) {
@@ -97,7 +111,7 @@ function party(r) {
 }
 const send = (r, e, d) => members(r).forEach(p => io.to(p.id).emit(e, d));
 const ammo = w => [W[w][2], W[w][3]];
-const me = p => io.to(p.id).emit('me', { hp: p.hp, guns: p.guns, cur: p.cur, ammo: p.ammo[p.cur], heals: p.heals });
+const me = p => io.to(p.id).emit('me', { hp: p.hp, guns: p.guns, cur: p.cur, ammo: p.ammo[p.cur], heals: p.heals, vest: p.vest, helmet: p.helmet });
 
 // ray vs box (slab method): distance or Infinity
 function ray(o, d, min, max) {
@@ -116,6 +130,7 @@ function spawn(r, p) {
   const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 && s[1] < 41 : p.team === 1 ? s[1] < -50 : true);
   const s = side.sort((a, b) => taken(a) - taken(b) || near(b) - near(a))[0];
   freeCar(r, p);
+  p.vest = p.helmet = p.lean = 0;
   Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
     ammo: {}, heals: { bandage: 5, medkit: 2, drink: 3 }, busy: 0, last: 0, moved: Date.now() });
   p.guns.forEach(g => p.ammo[g] = ammo(g));
@@ -130,10 +145,11 @@ function start(r) {
     p.team = size === 'ffa' ? p.id : size[0] === 'm' ? +(order.indexOf(p.id) >= order.length / 2) : r.team[p.id]; });
   r.cars = CARS.map(([t, x, z, yaw], i) => ({ i, t, x, z, yaw, fuel: 100, driver: null, riders: [], last: 0 }));
   members(r).forEach(p => p.car = null);
-  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES, cars: r.cars });
+  r.loot = LOOT.map(([t, x, z], i) => ({ i, t, x, z, on: true }));
+  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES, cars: r.cars, loot: r.loot });
   members(r).forEach(p => spawn(r, p));
 }
-const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, car: p.car, seat: p.seat, t: p.team, ts: r.score[p.team] || 0 }));
+const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, car: p.car, seat: p.seat, w: p.cur, l: p.lean, t: p.team, ts: r.score[p.team] || 0 }));
 function end(r, winner) { r.on = false; send(r, 'state', snap(r)); send(r, 'over', winner); }
 function leave(p) {
   const r = R[p.room]; if (!r) return;
@@ -217,7 +233,7 @@ io.on('connection', s => {
     const max = (c.fuel > 0 ? 32 : 10) * dt + 1;
     if (Math.abs(speed) > .5) c.fuel = Math.max(0, c.fuel - dt * (boost ? 3 : 1));
     if (Math.hypot(x - c.x, z - c.z) > max || solid(x, z)) return;
-    c.x = x; c.z = z; c.yaw = yaw; p.p = [x, 0, z]; p.yaw = yaw; p.st = 1; p.j = false;
+    c.x = x; c.z = z; c.yaw = yaw; p.p = [x, 0, z]; p.yaw = yaw; p.st = 1; p.j = false; p.lean = 0;
     c.riders.forEach(i => { if (P[i]) P[i].p = [x, 0, z]; });
     // anyone on foot in the way of a moving car gets hurt, teammates too
     const v = Math.min(Math.abs(speed), 30);
@@ -225,7 +241,7 @@ io.on('connection', s => {
       if (q === p || q.car != null || q.hp <= 0 || now < q.safe || now - (q.rammed || 0) < 1000 || q.p[1] > 1.5) continue;
       const dx = q.p[0] - x, dz = q.p[2] - z;
       if (Math.abs(dx * Math.cos(yaw) - dz * Math.sin(yaw)) > 1.35 || Math.abs(dx * Math.sin(yaw) + dz * Math.cos(yaw)) > 2.6) continue;
-      q.rammed = now; q.hp = Math.max(0, q.hp - Math.round(v * 3)); me(q); io.to(q.id).emit('hurt');
+      q.rammed = now; hurt(q, v * 3, 0); me(q); io.to(q.id).emit('hurt');
       if (!q.hp) die(r, p, q, 'ran over');
     }
   });
@@ -239,7 +255,7 @@ io.on('connection', s => {
   on('move', d => {
     const r = live(); if (!r || p.car != null || !d.p.every(Number.isFinite)) return;
     const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
-    p.moved = now; p.st = d.st; p.j = !!d.j; p.yaw = +d.yaw || 0;
+    p.moved = now; p.st = d.st; p.j = !!d.j; p.lean = d.l === 1 || d.l === -1 ? d.l : 0; p.yaw = +d.yaw || 0;
     const inside = river(d.p[0], d.p[2]) || MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
     if (!inside && d.p[1] >= 0 && d.p[1] < 8 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
     else s.emit('spawn', { p: p.p });
@@ -264,7 +280,14 @@ io.on('connection', s => {
     });
   });
   on('pick', () => {
-    const r = live(); if (!r) return;
+    const r = live(); if (!r || p.car != null) return;
+    const l = r.loot.find(l => l.on && p.p[1] < 1.5 && Math.hypot(l.x - p.p[0], l.z - p.p[2]) < 2);
+    if (l) {
+      l.on = false; if (ARMOR[l.t]) p[l.t] = ARMOR[l.t]; else p.heals[ITEM[l.t]]++;
+      const m = r.match; send(r, 'loot', r.loot); me(p);
+      setTimeout(() => { if (r.on && r.match === m) { l.on = true; send(r, 'loot', r.loot); } }, 40000);
+      return;
+    }
     const k = r.picks.find(k => Math.hypot(k[1] - p.p[0], k[2] - p.p[2]) < 2.5 && !p.guns.includes(k[0]));
     if (!k) return;
     const i = p.guns.indexOf(p.cur), old = p.cur;
@@ -278,6 +301,10 @@ io.on('connection', s => {
     if (!len || !a[0] || now - p.last < gap * .85) return;
     p.last = now; a[0]--; p.busy = 0; p.safe = Math.min(p.safe, now);
     const o = [p.p[0], p.p[1] + H(p.st) - .15, p.p[2]];
+    if (p.lean && p.car == null) { // peeking moves the eye sideways, never through a wall
+      const side = [Math.cos(p.yaw) * p.lean, 0, -Math.sin(p.yaw) * p.lean];
+      if (MAP.every(([x, z, w, dp, h, y = 0]) => ray(o, side, [x - w / 2, y, z - dp / 2], [x + w / 2, y + h, z + dp / 2]) > .65)) { o[0] += side[0] * .55; o[2] += side[2] * .55; }
+    }
     send(r, 'bang', { id: p.id, w: p.cur, p: o });
     const hits = new Map();
     for (let n = 0; n < pellets; n++) {
@@ -285,13 +312,13 @@ io.on('connection', s => {
       let best = Math.min(...MAP.map(([x, z, w, dp, h, y = 0]) => ray(o, d, [x - w / 2, y, z - dp / 2], [x + w / 2, y + h, z + dp / 2]))), hit, head;
       for (const q of members(r)) {
         if (q.team === p.team || q.hp <= 0 || now < q.safe) continue;
-        const [x, y, z] = q.p, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
+        const k = (q.lean || 0) * .35, x = q.p[0] + Math.cos(q.yaw) * k, y = q.p[1], z = q.p[2] - Math.sin(q.yaw) * k, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
         if (t < best) { best = t; hit = q; head = o[1] + d[1] * t > y + H(q.st) - .35; }
       }
-      if (hit) hits.set(hit, (hits.get(hit) || 0) + dmg * (head ? 1.7 : 1));
+      if (hit) { const h = hits.get(hit) || hits.set(hit, [0, 0]).get(hit); h[head ? 1 : 0] += dmg * (head ? 1.7 : 1); }
     }
-    for (const [q, total] of hits) {
-      q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
+    for (const [q, [body, head]] of hits) {
+      hurt(q, body, head); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
       if (!q.hp) die(r, p, q, 'eliminated');
     }
     if (p.room) me(p);
