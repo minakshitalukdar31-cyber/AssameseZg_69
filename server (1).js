@@ -1,0 +1,226 @@
+const express = require('express'), app = express(), http = require('http').createServer(app);
+const io = require('socket.io')(http);
+['manifest.json', 'icon-192.png', 'icon-512.png'].forEach(f => app.get('/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+['index.html', 'music.mp3', 'manifest.json', 'icon-192.png', 'icon-512.png', 'lobby.png'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+
+// dmg, ms between shots, magazine, reserve, reload ms, spread, pellets
+const W = {
+  ar: [24, 100, 30, 120, 2100, .012, 1], smg: [17, 70, 35, 140, 1700, .022, 1],
+  shotgun: [13, 900, 6, 30, 2600, .07, 8], sniper: [85, 1400, 5, 20, 3000, .001, 1],
+  pistol: [20, 250, 12, 48, 1300, .015, 1]
+};
+const HEAL = { bandage: [3000, 20], medkit: [6000, 100], drink: [4000, 35] };
+// map boxes: x, z, width, depth, height
+const MAP = [[0,-131,82,2,1.2],[0,41,82,2,1.2],[-41,-45,2,174,1.2],[41,-45,2,174,1.2],
+  [0,0,20,16,.8],[0,8.5,4,1,.4],[0,-8.5,4,1,.4],[-10.5,0,1,4,.4],[10.5,0,1,4,.4],[0,-4,4,4,14,.8]];
+[[-14,-30],[12,-30],[-36,-12],[36,12],[-12,33],[14,33],[-15,14],[15,-14]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
+// wall with a doorway or window in the middle
+function wall(x, z, len, alongX, y, door, m) {
+  const gap = 1.8, side = (len - gap) / 2;
+  const add = (off, l, h, dy) => MAP.push(alongX ? [x + off, z, l, .4, h, y + dy, m] : [x, z + off, .4, l, h, y + dy, m]);
+  add(-(gap + side) / 2, side, 3, 0); add((gap + side) / 2, side, 3, 0); add(0, gap, .6, 2.4);
+  if (!door) add(0, gap, 1.1, 0);
+}
+const HOUSES = [[-24,-22,'plaster',0],[24,-22,'stone',1],[-24,22,'stone',0],[24,22,'plaster',1],[0,26,'plaster',0],
+  [-18,-62,'plaster',2],[18,-62,'stone',3],[-18,-116,'stone',3],[18,-116,'plaster',2]];
+HOUSES.forEach(([x, z, m]) => {
+  for (const y of [0, 3]) {
+    wall(x, z + 4, 10, true, y, !y, m); wall(x, z - 4, 10, true, y, false, m);
+    wall(x - 5, z, 7.6, false, y, false, m); wall(x + 5, z, 7.6, false, y, false, m);
+  }
+  MAP.push([x + 2.2, z, 5.2, 7.6, .2, 2.8, 'wood']);
+  for (let i = 1; i <= 8; i++) MAP.push([x - 4.8 + i * .55, z - 2.8, .55, 1.6, i * .375, 0, 'wood']);
+});
+// Saraighat Bridge: railings, truss posts, trees, rocks, fences; the river is only crossable on the bridge
+for (const x of [-3.2, 3.2]) { MAP.push([x, -89, .3, 30, 1.1, 0, 'rail']); for (let z = -104; z <= -74; z += 6) MAP.push([x, z, .4, .4, 5, 0, 'rail']); }
+[[-10,-45],[11,-50],[-30,-50],[31,-48],[-33,-72],[33,-74],[-9,-74],[10,-73],[-30,-104],[30,-104],[-9,-108],[9,-122],[-33,-127],[33,-127]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
+[[-6,-56],[8,-68],[-25,-75],[26,-103],[-12,-103],[7,-112]].forEach(([x, z]) => MAP.push([x, z, 1.8, 1.8, 1.1, 0, 'rock']));
+MAP.push([-11,-60,.2,12,.9,0,'wood'], [11,-62,.2,8,.9,0,'wood'], [-28,-107,10,.2,.9,0,'wood'], [28,-107,10,.2,.9,0,'wood']);
+const river = (x, z) => z > -100 && z < -78 && Math.abs(x) > 2.8 && !(x > 18.3 && x < 21.7 && z > -84);
+const SPAWNS = [[-32,-56],[32,-68],[-30,-120],[30,-120],[0,-60],[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
+const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115]];
+const P = {}, R = {};
+let seq = 0;
+const H = s => [1.8, 1.2, .5][s] || 1.8;
+
+const online = () => io.emit('online', Object.values(P).map(p => ({ id: p.id, name: p.name, busy: !!p.room })));
+const members = r => r.ids.map(i => P[i]).filter(Boolean);
+const cfg = r => P[r.host].set;
+const label = p => p.team === 0 ? 'Blue team' : p.team === 1 ? 'Red team' : p.name;
+// '' when the match can start, otherwise what is missing
+function need(r) {
+  const size = cfg(r).size, n = r.ids.length;
+  if (size === 'ffa') return n > 1 ? '' : 'Need 2 players';
+  const [a, b] = size.slice(1).split('v').map(Number);
+  if (n !== a + b) return `Need ${a + b} players (${n} now)`;
+  const blue = r.ids.filter(i => !r.team[i]).length;
+  return size[0] === 'm' || blue === a || blue === b ? '' : `Set the teams to ${a} and ${b}`;
+}
+function party(r) {
+  const count = t => r.ids.filter(i => r.team[i] === t).length;
+  r.ids.forEach(i => { r.team[i] ??= count(0) > count(1) ? 1 : 0; });
+  const d = { host: r.host, ...cfg(r), wait: need(r), list: members(r).map(m => ({ id: m.id, name: m.name, t: r.team[m.id] })) };
+  members(r).forEach(p => io.to(p.id).emit('party', d));
+}
+const send = (r, e, d) => members(r).forEach(p => io.to(p.id).emit(e, d));
+const ammo = w => [W[w][2], W[w][3]];
+const me = p => io.to(p.id).emit('me', { hp: p.hp, guns: p.guns, cur: p.cur, ammo: p.ammo[p.cur], heals: p.heals });
+
+// ray vs box (slab method): distance or Infinity
+function ray(o, d, min, max) {
+  let a = 0, b = Infinity;
+  for (let i = 0; i < 3; i++) {
+    let t = (min[i] - o[i]) / (d[i] || 1e-9), u = (max[i] - o[i]) / (d[i] || 1e-9);
+    a = Math.max(a, Math.min(t, u)); b = Math.min(b, Math.max(t, u));
+  }
+  return a <= b ? a : Infinity;
+}
+function spawn(r, p) {
+  const alive = members(r).filter(m => m !== p && m.hp > 0), foes = alive.filter(m => m.team !== p.team);
+  const near = s => Math.min(999, ...foes.map(f => Math.hypot(f.p[0] - s[0], f.p[2] - s[1])));
+  const taken = s => alive.some(m => Math.hypot(m.p[0] - s[0], m.p[2] - s[1]) < 2);
+  // Blue starts around Clock Tower, Red around Saraighat Bridge, free for all uses both
+  const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 : p.team === 1 ? s[1] < -50 : true);
+  const s = side.sort((a, b) => taken(a) - taken(b) || near(b) - near(a))[0];
+  Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
+    ammo: {}, heals: { bandage: 5, medkit: 2, drink: 3 }, busy: 0, last: 0, moved: Date.now() });
+  p.guns.forEach(g => p.ammo[g] = ammo(g));
+  io.to(p.id).emit('spawn', { p: p.p, yaw: p.yaw }); me(p);
+}
+function start(r) {
+  r.on = true; r.match = (r.match || 0) + 1; r.score = {};
+  const { size, points } = cfg(r); r.points = points;
+  const order = r.ids.map(i => [Math.random(), i]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  r.picks = PICKS.map(k => [...k]);
+  members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0];
+    p.team = size === 'ffa' ? p.id : size[0] === 'm' ? +(order.indexOf(p.id) >= order.length / 2) : r.team[p.id]; });
+  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES });
+  members(r).forEach(p => spawn(r, p));
+}
+const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, t: p.team, ts: r.score[p.team] || 0 }));
+function end(r, winner) { r.on = false; send(r, 'state', snap(r)); send(r, 'over', winner); }
+function leave(p) {
+  const r = R[p.room]; if (!r) return;
+  r.ids = r.ids.filter(i => i !== p.id); p.room = null; delete r.team[p.id];
+  io.to(p.id).emit('party', { list: [] });
+  if (!r.ids.length) delete R[r.key];
+  else {
+    if (r.host === p.id) r.host = r.ids[0];
+    party(r); send(r, 'feed', p.name + ' left');
+    if (r.on && new Set(members(r).map(m => m.team)).size < 2) end(r, label(members(r)[0]));
+  }
+  online();
+}
+// runs fn later only if the same life in the same match is still going
+function later(r, p, ms, fn) {
+  const m = r.match, life = p.safe;
+  setTimeout(() => { if (r.on && r.match === m && p.room === r.key && p.safe === life && p.hp > 0) fn(); }, ms);
+}
+
+io.on('connection', s => {
+  let p;
+  const on = (e, fn) => s.on(e, (d, cb) => { try { fn(d, cb); } catch (x) { console.error(e, x.message); } });
+  const live = () => p && R[p.room] && R[p.room].on && p.hp > 0 && R[p.room];
+  on('login', (n, cb) => {
+    n = String(n).trim().slice(0, 14);
+    if (p || !/^[\w ]{2,14}$/.test(n)) return cb('Use 2–14 letters or numbers');
+    if (Object.values(P).some(q => q.name.toLowerCase() === n.toLowerCase())) return cb('That name is taken');
+    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'], char: 'arisha', set: { size: 'ffa', points: 20 } };
+    cb(); online();
+  });
+  on('settings', d => {
+    if (!p) return;
+    if (/^(ffa|m([1-5])v\2|c(1v[234]|2v[34]|3v4))$/.test(d.size)) p.set.size = d.size;
+    if ([5, 8, 12, 16, 20].includes(d.points)) p.set.points = d.points;
+    const r = R[p.room]; if (r && r.host === p.id && !r.on) party(r);
+  });
+  on('team', id => { const r = p && R[p.room]; if (r && !r.on && r.ids.includes(id) && (r.host === p.id || id === p.id)) { r.team[id] = r.team[id] ? 0 : 1; party(r); } });
+  on('char', c => { if (p) p.char = c === 'vipul' ? 'vipul' : 'arisha'; });
+  on('load', l => { if (p && W[l[0]] && W[l[1]] && l[0] !== l[1]) p.load = [l[0], l[1]]; });
+  on('invite', id => {
+    const t = P[id]; if (!p || !t || t === p || t.room) return;
+    if (!p.room) { p.room = 'r' + ++seq; R[p.room] = { key: p.room, host: p.id, ids: [p.id], inv: new Set(), team: {} }; party(R[p.room]); online(); }
+    const r = R[p.room];
+    if (r.host !== p.id || r.on || r.ids.length + r.inv.size >= 10) return;
+    r.inv.add(id); io.to(id).emit('request', { key: r.key, from: p.name });
+  });
+  on('reply', d => {
+    const r = R[d.key]; if (!p || !r || !r.inv.delete(p.id)) return;
+    if (!d.ok) { io.to(r.host).emit('note', p.name + ' declined'); if (r.ids.length === 1 && !r.inv.size) leave(P[r.host]); return; }
+    if (p.room && R[p.room].ids.length === 1) leave(p);
+    if (p.room || r.on || r.ids.length >= 10) return;
+    r.ids.push(p.id); p.room = r.key; party(r); online();
+  });
+  on('start', () => { const r = p && R[p.room]; if (r && r.host === p.id && !r.on && !need(r)) start(r); });
+  on('leave', () => p && leave(p));
+  on('move', d => {
+    const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
+    const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
+    p.moved = now; p.st = d.st; p.j = !!d.j; p.yaw = +d.yaw || 0;
+    const inside = river(d.p[0], d.p[2]) || MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
+    if (!inside && d.p[1] >= 0 && d.p[1] < 8 && Math.hypot(d.p[0] - p.p[0], d.p[2] - p.p[2]) <= max) p.p = d.p;
+    else s.emit('spawn', { p: p.p });
+  });
+  on('switch', g => { if (live() && p.guns.includes(g)) { p.cur = g; p.busy = 0; me(p); } });
+  on('reload', () => {
+    const r = live(); if (!r || p.busy) return;
+    const g = p.cur, a = p.ammo[g], token = p.busy = Math.random();
+    send(r, 'rl', [p.id, W[g][4]]);
+    later(r, p, W[g][4], () => {
+      if (p.busy !== token) return;
+      const n = Math.min(W[g][2] - a[0], a[1]); a[0] += n; a[1] -= n; p.busy = 0; me(p);
+    });
+  });
+  on('heal', k => {
+    const r = live(); if (!r || p.busy || !HEAL[k] || !p.heals[k] || p.hp >= 100) return;
+    const token = p.busy = Math.random();
+    s.emit('note', 'Using ' + k + ' (' + HEAL[k][0] / 1000 + 's)');
+    later(r, p, HEAL[k][0], () => {
+      if (p.busy !== token) return;
+      p.heals[k]--; p.hp = Math.min(100, p.hp + HEAL[k][1]); p.busy = 0; me(p);
+    });
+  });
+  on('pick', () => {
+    const r = live(); if (!r) return;
+    const k = r.picks.find(k => Math.hypot(k[1] - p.p[0], k[2] - p.p[2]) < 2.5 && !p.guns.includes(k[0]));
+    if (!k) return;
+    const i = p.guns.indexOf(p.cur), old = p.cur;
+    p.guns[i] = p.cur = k[0]; p.ammo[k[0]] = p.ammo[k[0]] || ammo(k[0]); k[0] = old; p.busy = 0;
+    send(r, 'picks', r.picks); me(p);
+  });
+  on('shoot', dir => {
+    const r = live(); if (!r) return;
+    const [dmg, gap, , , , spread, pellets] = W[p.cur], a = p.ammo[p.cur], now = Date.now();
+    const len = Math.hypot(...dir);
+    if (!len || !a[0] || now - p.last < gap * .85) return;
+    p.last = now; a[0]--; p.busy = 0; p.safe = Math.min(p.safe, now);
+    const o = [p.p[0], p.p[1] + H(p.st) - .15, p.p[2]];
+    send(r, 'bang', { id: p.id, w: p.cur, p: o });
+    const hits = new Map();
+    for (let n = 0; n < pellets; n++) {
+      const d = dir.map(v => v / len + (Math.random() - .5) * spread);
+      let best = Math.min(...MAP.map(([x, z, w, dp, h, y = 0]) => ray(o, d, [x - w / 2, y, z - dp / 2], [x + w / 2, y + h, z + dp / 2]))), hit, head;
+      for (const q of members(r)) {
+        if (q.team === p.team || q.hp <= 0 || now < q.safe) continue;
+        const [x, y, z] = q.p, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
+        if (t < best) { best = t; hit = q; head = o[1] + d[1] * t > y + H(q.st) - .35; }
+      }
+      if (hit) hits.set(hit, (hits.get(hit) || 0) + dmg * (head ? 1.7 : 1));
+    }
+    for (const [q, total] of hits) {
+      q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
+      if (q.hp) continue;
+      p.score++; r.score[p.team] = (r.score[p.team] || 0) + 1; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
+      io.to(q.id).emit('note', 'Respawning in 3s');
+      const m = r.match;
+      setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
+      if (r.on && r.score[p.team] >= r.points) end(r, label(p));
+    }
+    if (p.room) me(p);
+  });
+  on('ping2', (_, cb) => cb());
+  s.on('disconnect', () => { if (p) { Object.values(R).forEach(r => r.inv.delete(s.id)); leave(p); delete P[s.id]; online(); } });
+});
+
+setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state', snap(r))), 50);
+http.listen(process.env.PORT || 3000, () => console.log('DANGER SHOOTER running'));
