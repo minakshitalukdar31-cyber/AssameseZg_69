@@ -1,7 +1,7 @@
 const express = require('express'), app = express(), http = require('http').createServer(app);
 const io = require('socket.io')(http);
 ['manifest.json', 'icon-192.png', 'icon-512.png'].forEach(f => app.get('/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
-['index.html', 'music.mp3', 'manifest.json', 'icon-192.png', 'icon-512.png', 'lobby.png'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
+['index.html', 'music.mp3', 'manifest.json', 'icon-192.png', 'icon-512.png', 'lobby.png', 'headliner.ttf'].forEach(f => app.get(f === 'index.html' ? '/' : '/' + f, (q, res) => res.sendFile(__dirname + '/' + f)));
 
 // dmg, ms between shots, magazine, reserve, reload ms, spread, pellets
 const W = {
@@ -39,7 +39,15 @@ MAP.push([-11,-60,.2,12,.9,0,'wood'], [11,-62,.2,8,.9,0,'wood'], [-28,-107,10,.2
 const river = (x, z) => z > -100 && z < -78 && Math.abs(x) > 2.8 && !(x > 18.3 && x < 21.7 && z > -84);
 const SPAWNS = [[-32,-56],[32,-68],[-30,-120],[30,-120],[0,-60],[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
 const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115]];
+// cars: type (0 sports, 1 SUV, 2 hatchback), x, z, heading
+const CARS = [[0,-12,24,0],[1,30,8,0],[2,-30,-8,0],[1,0,-66,0],[0,-8,-115,0]];
 const P = {}, R = {};
+const solid = (x, z) => Math.abs(x) > 39.5 || z > 39.5 || z < -129.5 || river(x, z) || MAP.some(b => Math.abs(x - b[0]) < b[2] / 2 && Math.abs(z - b[1]) < b[3] / 2 && (b[5] || 0) + b[4] > .45 && (b[5] || 0) < 1.6);
+function freeCar(r, p) {
+  const c = r.cars?.[p.car]; p.car = null;
+  if (c) { c.driver = null; send(r, 'cars', r.cars); }
+  return c;
+}
 let seq = 0;
 const H = s => [1.8, 1.2, .5][s] || 1.8;
 
@@ -82,6 +90,7 @@ function spawn(r, p) {
   // Blue starts around Clock Tower, Red around Saraighat Bridge, free for all uses both
   const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 : p.team === 1 ? s[1] < -50 : true);
   const s = side.sort((a, b) => taken(a) - taken(b) || near(b) - near(a))[0];
+  freeCar(r, p);
   Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
     ammo: {}, heals: { bandage: 5, medkit: 2, drink: 3 }, busy: 0, last: 0, moved: Date.now() });
   p.guns.forEach(g => p.ammo[g] = ammo(g));
@@ -94,13 +103,16 @@ function start(r) {
   r.picks = PICKS.map(k => [...k]);
   members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0];
     p.team = size === 'ffa' ? p.id : size[0] === 'm' ? +(order.indexOf(p.id) >= order.length / 2) : r.team[p.id]; });
-  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES });
+  r.cars = CARS.map(([t, x, z, yaw], i) => ({ i, t, x, z, yaw, fuel: 100, driver: null, last: 0 }));
+  members(r).forEach(p => p.car = null);
+  send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES, cars: r.cars });
   members(r).forEach(p => spawn(r, p));
 }
-const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, t: p.team, ts: r.score[p.team] || 0 }));
+const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, car: p.car, t: p.team, ts: r.score[p.team] || 0 }));
 function end(r, winner) { r.on = false; send(r, 'state', snap(r)); send(r, 'over', winner); }
 function leave(p) {
   const r = R[p.room]; if (!r) return;
+  freeCar(r, p);
   r.ids = r.ids.filter(i => i !== p.id); p.room = null; delete r.team[p.id];
   io.to(p.id).emit('party', { list: [] });
   if (!r.ids.length) delete R[r.key];
@@ -153,8 +165,30 @@ io.on('connection', s => {
   });
   on('start', () => { const r = p && R[p.room]; if (r && r.host === p.id && !r.on && !need(r)) start(r); });
   on('leave', () => p && leave(p));
+  on('enter', () => {
+    const r = live(); if (!r || p.car != null) return;
+    const c = r.cars.find(c => !c.driver && Math.hypot(c.x - p.p[0], c.z - p.p[2]) < 4);
+    if (!c) return;
+    c.driver = p.id; p.car = c.i; c.last = Date.now(); p.busy = 0; send(r, 'cars', r.cars);
+  });
+  on('drive', d => {
+    const r = live(); if (!r || p.car == null || !d.every(Number.isFinite)) return;
+    const [x, z, yaw, speed, boost] = d, c = r.cars[p.car], now = Date.now(), dt = Math.min((now - c.last) / 1000, .5);
+    c.last = now;
+    const max = (c.fuel > 0 ? 32 : 10) * dt + 1;
+    if (Math.abs(speed) > .5) c.fuel = Math.max(0, c.fuel - dt * (boost ? 3 : 1));
+    if (Math.hypot(x - c.x, z - c.z) > max || solid(x, z)) return;
+    c.x = x; c.z = z; c.yaw = yaw; p.p = [x, 0, z]; p.yaw = yaw; p.st = 1; p.j = false;
+  });
+  on('exit', () => {
+    const r = live(); if (!r || p.car == null) return;
+    const c = r.cars[p.car];
+    // step out beside the car, on whichever side is free
+    const spot = [-1.9, 1.9].map(k => [c.x + Math.cos(c.yaw) * k, c.z - Math.sin(c.yaw) * k]).concat([[c.x + Math.sin(c.yaw) * 3.2, c.z + Math.cos(c.yaw) * 3.2]]).find(q => !solid(...q)) || [c.x, c.z];
+    p.p = [spot[0], 0, spot[1]]; p.st = 0; p.moved = Date.now(); s.emit('spawn', { p: p.p }); freeCar(r, p);
+  });
   on('move', d => {
-    const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
+    const r = live(); if (!r || p.car != null || !d.p.every(Number.isFinite)) return;
     const now = Date.now(), max = 11 * Math.min((now - p.moved) / 1000, .5) + .5;
     p.moved = now; p.st = d.st; p.j = !!d.j; p.yaw = +d.yaw || 0;
     const inside = river(d.p[0], d.p[2]) || MAP.some(([x, z, w, dp, h, y = 0]) => Math.abs(d.p[0] - x) < w / 2 && Math.abs(d.p[2] - z) < dp / 2 && d.p[1] < y + h - .5 && d.p[1] + 1 > y);
@@ -189,7 +223,7 @@ io.on('connection', s => {
     send(r, 'picks', r.picks); me(p);
   });
   on('shoot', dir => {
-    const r = live(); if (!r) return;
+    const r = live(); if (!r || p.car != null) return;
     const [dmg, gap, , , , spread, pellets] = W[p.cur], a = p.ammo[p.cur], now = Date.now();
     const len = Math.hypot(...dir);
     if (!len || !a[0] || now - p.last < gap * .85) return;
@@ -210,6 +244,7 @@ io.on('connection', s => {
     for (const [q, total] of hits) {
       q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
       if (q.hp) continue;
+      freeCar(r, q);
       p.score++; r.score[p.team] = (r.score[p.team] || 0) + 1; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
       io.to(q.id).emit('note', 'Respawning in 3s');
       const m = r.match;
@@ -222,5 +257,5 @@ io.on('connection', s => {
   s.on('disconnect', () => { if (p) { Object.values(R).forEach(r => r.inv.delete(s.id)); leave(p); delete P[s.id]; online(); } });
 });
 
-setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state', snap(r))), 50);
+setInterval(() => Object.values(R).forEach(r => r.on && (send(r, 'state', snap(r)), send(r, 'cars', r.cars))), 50);
 http.listen(process.env.PORT || 3000, () => console.log('DANGER SHOOTER running'));
