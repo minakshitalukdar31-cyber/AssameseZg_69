@@ -67,7 +67,7 @@ button,select,input{font:inherit;color:#fff;background:#10151bcc;border:1px soli
 
 <div id="lobby" class="a" hidden>
   <div class="panel" style="left:6px"><b style="font-size:22px">DANGER SHOOTER</b><div id="requests"></div><b>Online players</b><div id="online"></div></div>
-  <div class="panel" style="right:6px"><div id="party"></div><button id="start">Start match</button><button class="view"></button><button id="choose">Choose character</button>
+  <div class="panel" style="right:6px"><div>Team Sizes<br><select id="size"></select></div><div>Points to Win<br><select id="points"></select></div><div id="party"></div><button id="start">Start match</button><button class="view"></button><button id="choose">Choose character</button>
     <div>Loadout <select id="g1"></select> <select id="g2"></select></div><button id="mute">Mute music</button><button id="quality">Graphics: high</button></div>
 </div>
 <div id="note" class="a" style="left:50%;top:28%;transform:translateX(-50%);pointer-events:none"></div>
@@ -241,7 +241,7 @@ function aim() {
   const o = cam.position.clone().addScaledVector(d, Math.max(0, eye.clone().sub(cam.position).dot(d))).toArray(), a = d.toArray();
   let t = reach(o, a);
   if (a[1] < 0) t = Math.min(t, -o[1] / a[1]);
-  for (const q of state) if (q.id !== myId && q.hp > 0) t = Math.min(t, ray(o, a, ...cube(q.p[0], q.p[1], q.p[2], .8, [1.8, 1.2, .5][q.st], .8)));
+  for (const q of state) if (q.t !== state.find(p => p.id === myId)?.t && q.hp > 0) t = Math.min(t, ray(o, a, ...cube(q.p[0], q.p[1], q.p[2], .8, [1.8, 1.2, .5][q.st], .8)));
   return o.map((v, i) => v + a[i] * t - eye.getComponent(i));
 }
 io_.on('kill', n => {
@@ -270,10 +270,47 @@ io_.on('online', list => {
   });
 });
 let dolls = [];
+const group = (title, k, list) => `<optgroup label="${title}">` + list.split(' ').map(v => `<option value="${k + v}">${k === 'm' ? 'Masti' : 'Custom'} ${v}</option>`).join('') + '</optgroup>';
+$('size').innerHTML = '<option value="ffa">Free for all</option>' + group('Masti time', 'm', '1v1 2v2 3v3 4v4 5v5') + group('Custom Room', 'c', '1v2 1v3 1v4 2v3 2v4 3v4');
+$('points').innerHTML = [5, 8, 12, 16, 20].map(n => `<option>${n}</option>`).join('');
+$('points').value = 20;
+const settings = () => emit('settings', { size: $('size').value, points: +$('points').value });
+$('size').onchange = $('points').onchange = settings;
 io_.on('party', d => {
-  party = d; $('party').textContent = d.list.length ? 'Party: ' + d.list.map(p => p.name).join(', ') : 'No party yet. Invite up to 3.';
-  $('start').disabled = $('again').disabled = !(d.host === myId && d.list.length > 1);
+  party = d;
+  const el = $('party'), host = d.host === myId, line = t => { const x = document.createElement('div'); x.textContent = t; el.append(x); };
+  el.replaceChildren();
+  if (!d.list.length) { line('No party yet. Invite up to 9.'); settings(); }
+  else {
+    $('size').value = d.size; $('points').value = d.points;
+    if (d.size[0] === 'c') {
+      [0, 1].forEach(t => { line(t ? 'Red team' : 'Blue team'); d.list.filter(p => p.t === t).forEach(p => { button(p.name, () => emit('team', p.id), el).disabled = !(host || p.id === myId); }); });
+      line('Tap a name to switch sides');
+    } else {
+      line('Party: ' + d.list.map(p => p.name).join(', '));
+      if (d.size[0] === 'm') line('Teams are picked at random');
+    }
+    if (d.wait) line(d.wait);
+  }
+  $('size').disabled = $('points').disabled = d.list.length > 0 && !host;
+  $('start').disabled = $('again').disabled = !(host && !d.wait);
 });
+// name and health above a teammate's head
+function tag(o, name, hp) {
+  const u = o.userData;
+  if (!u.tag) {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+    u.tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    u.tag.position.y = 2.25; u.tag.scale.set(1.8, .45, 1); o.add(u.tag);
+  }
+  if (u.label === name + hp) return;
+  u.label = name + hp;
+  const g = u.tag.material.map.image.getContext('2d');
+  g.clearRect(0, 0, 256, 64); g.font = '700 34px UnifrakturCook,serif'; g.textAlign = 'center';
+  g.lineWidth = 6; g.strokeStyle = '#000'; g.fillStyle = '#8fd0ff'; g.strokeText(name, 128, 32); g.fillText(name, 128, 32);
+  g.fillStyle = '#000a'; g.fillRect(48, 44, 160, 12); g.fillStyle = '#5e5'; g.fillRect(48, 44, 1.6 * hp, 12);
+  u.tag.material.map.needsUpdate = true;
+}
 $('start').disabled = true;
 let hero = 'arisha', doll;
 const pgl = new THREE.WebGLRenderer({ canvas: $('prev'), antialias: true, alpha: true }), ps = new THREE.Scene(), pc = new THREE.PerspectiveCamera(35, 220 / 260, .1, 20);
@@ -350,10 +387,10 @@ io_.on('state', s => {
     const o = others[p.id]; o.visible = p.hp > 0; o.rotation.y = p.yaw; Object.assign(o.userData, { to: p.p, st: p.st, j: p.j });
   }
   Object.keys(others).forEach(id => { if (!s.some(p => p.id === id)) { scene.remove(others[id]); delete others[id]; } });
-  const card = p => `<div class="box">${p.name}: ${p.score} <progress max="100" value="${p.hp}" style="width:50px"></progress></div>`;
-  $('cards').innerHTML = [...s].sort((a, b) => b.score - a.score).map(card).join('');
-  const k = s.find(p => p.id === myId)?.score || 0;
-  $('stats').textContent = `Alive ${s.filter(p => p.hp > 0).length}  Kills ${k}  ${ping} ms`;
+  const meNow = s.find(p => p.id === myId), mates = s.filter(p => p.t === meNow?.t), pts = t => s.find(p => p.t === t)?.ts || 0;
+  $('cards').innerHTML = mates.map(p => `<div class="box" style="padding:1px 6px;font-size:14px">${p.name}: ${p.score} <progress max="100" value="${p.hp}" style="width:46px"></progress> ${p.hp}</div>`).join('');
+  mates.forEach(p => { if (others[p.id]) tag(others[p.id], p.name, p.hp); });
+  $('stats').textContent = `Alive ${s.filter(p => p.hp > 0).length}  ${typeof meNow?.t === 'number' ? `Blue ${pts(0)} - ${pts(1)} Red` : `Kills ${meNow?.score || 0}`} / ${party.points}  ${ping} ms`;
 });
 io_.on('feed', t => { const d = document.createElement('div'); d.className = 'box'; d.textContent = t; $('feed').append(d); setTimeout(() => d.remove(), 4000); });
 io_.on('bang', d => {
@@ -365,7 +402,7 @@ io_.on('hit', () => { $('cross').style.color = 'red'; setTimeout(() => $('cross'
 io_.on('hurt', () => { document.body.style.boxShadow = ''; $('hud').style.boxShadow = 'inset 0 0 80px red'; setTimeout(() => $('hud').style.boxShadow = '', 200); });
 io_.on('over', w => {
   playing = false; firing = false; document.exitPointerLock?.(); $('winner').textContent = w + ' wins';
-  $('board').textContent = [...state].sort((a, b) => b.score - a.score).map(p => `${p.name} ${p.score}`).join(' | ');
+  $('board').textContent = [...state].sort((a, b) => b.score - a.score).map(p => `${p.name} ${p.score}${p.t === 0 ? ' (Blue)' : p.t === 1 ? ' (Red)' : ''}`).join(' | ');
   $('over').hidden = false; $('hud').hidden = true;
 });
 io_.on('disconnect', () => { note('Connection lost. Reloading…'); setTimeout(() => location.reload(), 2000); });
@@ -441,6 +478,8 @@ function minimap() {
   mm.fillStyle = '#555'; mm.fillRect(u(-3), v(-128), 6 * k, 92 * k);
   mm.fillStyle = '#999'; map.forEach(([x, z, w, d]) => mm.fillRect(u(x - w / 2), v(z - d / 2), w * k, d * k));
   mm.fillStyle = '#fc5'; picks.forEach(p => mm.fillRect(u(p[1]) - 2, v(p[2]) - 2, 4, 4));
+  const myTeam = state.find(p => p.id === myId)?.t;
+  mm.fillStyle = '#4cf'; state.forEach(p => { if (p.id !== myId && p.t === myTeam && p.hp > 0) mm.fillRect(u(p.p[0]) - 3, v(p.p[2]) - 3, 6, 6); });
   mm.save(); mm.translate(55, 55); mm.rotate(-yaw);
   mm.fillStyle = '#fff'; mm.beginPath(); mm.moveTo(0, -7); mm.lineTo(5, 5); mm.lineTo(-5, 5); mm.fill(); mm.restore();
   // names stay pinned to the edge when the place is off the minimap

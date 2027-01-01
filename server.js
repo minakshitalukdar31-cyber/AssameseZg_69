@@ -45,7 +45,23 @@ const H = s => [1.8, 1.2, .5][s] || 1.8;
 
 const online = () => io.emit('online', Object.values(P).map(p => ({ id: p.id, name: p.name, busy: !!p.room })));
 const members = r => r.ids.map(i => P[i]).filter(Boolean);
-const party = r => members(r).forEach(p => io.to(p.id).emit('party', { host: r.host, list: members(r).map(m => ({ id: m.id, name: m.name })) }));
+const cfg = r => P[r.host].set;
+const label = p => p.team === 0 ? 'Blue team' : p.team === 1 ? 'Red team' : p.name;
+// '' when the match can start, otherwise what is missing
+function need(r) {
+  const size = cfg(r).size, n = r.ids.length;
+  if (size === 'ffa') return n > 1 ? '' : 'Need 2 players';
+  const [a, b] = size.slice(1).split('v').map(Number);
+  if (n !== a + b) return `Need ${a + b} players (${n} now)`;
+  const blue = r.ids.filter(i => !r.team[i]).length;
+  return size[0] === 'm' || blue === a || blue === b ? '' : `Set the teams to ${a} and ${b}`;
+}
+function party(r) {
+  const count = t => r.ids.filter(i => r.team[i] === t).length;
+  r.ids.forEach(i => { r.team[i] ??= count(0) > count(1) ? 1 : 0; });
+  const d = { host: r.host, ...cfg(r), wait: need(r), list: members(r).map(m => ({ id: m.id, name: m.name, t: r.team[m.id] })) };
+  members(r).forEach(p => io.to(p.id).emit('party', d));
+}
 const send = (r, e, d) => members(r).forEach(p => io.to(p.id).emit(e, d));
 const ammo = w => [W[w][2], W[w][3]];
 const me = p => io.to(p.id).emit('me', { hp: p.hp, guns: p.guns, cur: p.cur, ammo: p.ammo[p.cur], heals: p.heals });
@@ -60,31 +76,38 @@ function ray(o, d, min, max) {
   return a <= b ? a : Infinity;
 }
 function spawn(r, p) {
-  const foes = members(r).filter(m => m !== p && m.hp > 0);
+  const alive = members(r).filter(m => m !== p && m.hp > 0), foes = alive.filter(m => m.team !== p.team);
   const near = s => Math.min(999, ...foes.map(f => Math.hypot(f.p[0] - s[0], f.p[2] - s[1])));
-  const s = [...SPAWNS].sort((a, b) => near(b) - near(a))[0];
+  const taken = s => alive.some(m => Math.hypot(m.p[0] - s[0], m.p[2] - s[1]) < 2);
+  // Blue starts around Clock Tower, Red around Saraighat Bridge, free for all uses both
+  const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 : p.team === 1 ? s[1] < -50 : true);
+  const s = side.sort((a, b) => taken(a) - taken(b) || near(b) - near(a))[0];
   Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
     ammo: {}, heals: { bandage: 5, medkit: 2, drink: 3 }, busy: 0, last: 0, moved: Date.now() });
   p.guns.forEach(g => p.ammo[g] = ammo(g));
   io.to(p.id).emit('spawn', { p: p.p, yaw: p.yaw }); me(p);
 }
 function start(r) {
-  r.on = true; r.match = (r.match || 0) + 1;
+  r.on = true; r.match = (r.match || 0) + 1; r.score = {};
+  const { size, points } = cfg(r); r.points = points;
+  const order = r.ids.map(i => [Math.random(), i]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
   r.picks = PICKS.map(k => [...k]);
-  members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0]; });
+  members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0];
+    p.team = size === 'ffa' ? p.id : size[0] === 'm' ? +(order.indexOf(p.id) >= order.length / 2) : r.team[p.id]; });
   send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES });
   members(r).forEach(p => spawn(r, p));
 }
-function end(r, winner) { r.on = false; send(r, 'over', winner); }
+const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, t: p.team, ts: r.score[p.team] || 0 }));
+function end(r, winner) { r.on = false; send(r, 'state', snap(r)); send(r, 'over', winner); }
 function leave(p) {
   const r = R[p.room]; if (!r) return;
-  r.ids = r.ids.filter(i => i !== p.id); p.room = null;
+  r.ids = r.ids.filter(i => i !== p.id); p.room = null; delete r.team[p.id];
   io.to(p.id).emit('party', { list: [] });
   if (!r.ids.length) delete R[r.key];
   else {
     if (r.host === p.id) r.host = r.ids[0];
     party(r); send(r, 'feed', p.name + ' left');
-    if (r.on && r.ids.length < 2) end(r, P[r.ids[0]].name);
+    if (r.on && new Set(members(r).map(m => m.team)).size < 2) end(r, label(members(r)[0]));
   }
   online();
 }
@@ -102,26 +125,33 @@ io.on('connection', s => {
     n = String(n).trim().slice(0, 14);
     if (p || !/^[\w ]{2,14}$/.test(n)) return cb('Use 2–14 letters or numbers');
     if (Object.values(P).some(q => q.name.toLowerCase() === n.toLowerCase())) return cb('That name is taken');
-    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'], char: 'arisha' };
+    p = P[s.id] = { id: s.id, name: n, load: ['ar', 'pistol'], char: 'arisha', set: { size: 'ffa', points: 20 } };
     cb(); online();
   });
+  on('settings', d => {
+    if (!p) return;
+    if (/^(ffa|m([1-5])v\2|c(1v[234]|2v[34]|3v4))$/.test(d.size)) p.set.size = d.size;
+    if ([5, 8, 12, 16, 20].includes(d.points)) p.set.points = d.points;
+    const r = R[p.room]; if (r && r.host === p.id && !r.on) party(r);
+  });
+  on('team', id => { const r = p && R[p.room]; if (r && !r.on && r.ids.includes(id) && (r.host === p.id || id === p.id)) { r.team[id] = r.team[id] ? 0 : 1; party(r); } });
   on('char', c => { if (p) p.char = c === 'vipul' ? 'vipul' : 'arisha'; });
   on('load', l => { if (p && W[l[0]] && W[l[1]] && l[0] !== l[1]) p.load = [l[0], l[1]]; });
   on('invite', id => {
     const t = P[id]; if (!p || !t || t === p || t.room) return;
-    if (!p.room) { p.room = 'r' + ++seq; R[p.room] = { key: p.room, host: p.id, ids: [p.id], inv: new Set() }; party(R[p.room]); online(); }
+    if (!p.room) { p.room = 'r' + ++seq; R[p.room] = { key: p.room, host: p.id, ids: [p.id], inv: new Set(), team: {} }; party(R[p.room]); online(); }
     const r = R[p.room];
-    if (r.host !== p.id || r.on || r.ids.length + r.inv.size >= 4) return;
+    if (r.host !== p.id || r.on || r.ids.length + r.inv.size >= 10) return;
     r.inv.add(id); io.to(id).emit('request', { key: r.key, from: p.name });
   });
   on('reply', d => {
     const r = R[d.key]; if (!p || !r || !r.inv.delete(p.id)) return;
     if (!d.ok) { io.to(r.host).emit('note', p.name + ' declined'); if (r.ids.length === 1 && !r.inv.size) leave(P[r.host]); return; }
     if (p.room && R[p.room].ids.length === 1) leave(p);
-    if (p.room || r.on || r.ids.length >= 4) return;
+    if (p.room || r.on || r.ids.length >= 10) return;
     r.ids.push(p.id); p.room = r.key; party(r); online();
   });
-  on('start', () => { const r = p && R[p.room]; if (r && r.host === p.id && !r.on && r.ids.length > 1) start(r); });
+  on('start', () => { const r = p && R[p.room]; if (r && r.host === p.id && !r.on && !need(r)) start(r); });
   on('leave', () => p && leave(p));
   on('move', d => {
     const r = live(); if (!r || !d.p.every(Number.isFinite)) return;
@@ -171,7 +201,7 @@ io.on('connection', s => {
       const d = dir.map(v => v / len + (Math.random() - .5) * spread);
       let best = Math.min(...MAP.map(([x, z, w, dp, h, y = 0]) => ray(o, d, [x - w / 2, y, z - dp / 2], [x + w / 2, y + h, z + dp / 2]))), hit, head;
       for (const q of members(r)) {
-        if (q === p || q.hp <= 0 || now < q.safe) continue;
+        if (q.team === p.team || q.hp <= 0 || now < q.safe) continue;
         const [x, y, z] = q.p, t = ray(o, d, [x - .4, y, z - .4], [x + .4, y + H(q.st), z + .4]);
         if (t < best) { best = t; hit = q; head = o[1] + d[1] * t > y + H(q.st) - .35; }
       }
@@ -180,11 +210,11 @@ io.on('connection', s => {
     for (const [q, total] of hits) {
       q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
       if (q.hp) continue;
-      p.score++; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
+      p.score++; r.score[p.team] = (r.score[p.team] || 0) + 1; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
       io.to(q.id).emit('note', 'Respawning in 3s');
       const m = r.match;
       setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
-      if (p.score >= 20) end(r, p.name);
+      if (r.on && r.score[p.team] >= r.points) end(r, label(p));
     }
     if (p.room) me(p);
   });
@@ -192,6 +222,5 @@ io.on('connection', s => {
   s.on('disconnect', () => { if (p) { Object.values(R).forEach(r => r.inv.delete(s.id)); leave(p); delete P[s.id]; online(); } });
 });
 
-setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state',
-  members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j })))), 50);
+setInterval(() => Object.values(R).forEach(r => r.on && send(r, 'state', snap(r))), 50);
 http.listen(process.env.PORT || 3000, () => console.log('DANGER SHOOTER running'));
