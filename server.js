@@ -11,7 +11,7 @@ const W = {
 };
 const HEAL = { bandage: [3000, 20], medkit: [6000, 100], drink: [4000, 35] };
 // map boxes: x, z, width, depth, height
-const MAP = [[0,-131,82,2,1.2],[0,41,82,2,1.2],[-41,-45,2,174,1.2],[41,-45,2,174,1.2],
+const MAP = [[0,-131,82,2,1.2],[-61.5,41,41,2,1.2],[61.5,41,41,2,1.2],[-82,111,2,140,1.2],[82,111,2,140,1.2],[0,181,164,2,1.2],[-41,-45,2,174,1.2],[41,-45,2,174,1.2],
   [0,0,20,16,.8],[0,8.5,4,1,.4],[0,-8.5,4,1,.4],[-10.5,0,1,4,.4],[10.5,0,1,4,.4],[0,-4,4,4,14,.8]];
 [[-14,-30],[12,-30],[-36,-12],[36,12],[-12,33],[14,33],[-15,14],[15,-14]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
 // wall with a doorway or window in the middle
@@ -36,16 +36,41 @@ for (const x of [-3.2, 3.2]) { MAP.push([x, -89, .3, 30, 1.1, 0, 'rail']); for (
 [[-10,-45],[11,-50],[-30,-50],[31,-48],[-33,-72],[33,-74],[-9,-74],[10,-73],[-30,-104],[30,-104],[-9,-108],[9,-122],[-33,-127],[33,-127]].forEach(([x, z]) => MAP.push([x, z, .7, .7, 3, 0, 'tree']));
 [[-6,-56],[8,-68],[-25,-75],[26,-103],[-12,-103],[7,-112]].forEach(([x, z]) => MAP.push([x, z, 1.8, 1.8, 1.1, 0, 'rock']));
 MAP.push([-11,-60,.2,12,.9,0,'wood'], [11,-62,.2,8,.9,0,'wood'], [-28,-107,10,.2,.9,0,'wood'], [28,-107,10,.2,.9,0,'wood']);
+const box = (x, z, w, d, h, m, y = 0) => MAP.push([x, z, w, d, h, y, m]);
+// 地獄の天国: torii gates, stone lanterns, forest
+for (const z of [62, 92]) { box(-44.5, z, .8, .8, 7, 'wood'); box(-37.5, z, .8, .8, 7, 'wood'); box(-41, z, 9, .6, .5, 'wood', 5.8); box(-41, z, 10.6, 1.1, .7, 'wood', 7); }
+for (let z = 50; z <= 104; z += 11) for (const x of [-46, -36]) { box(x, z, .5, .5, 1.2, 'stone'); box(x, z, 1.1, 1.1, .5, 'stone', 1.2); }
+for (let i = 0; i < 60; i++) { const x = -78 + i * 17 % 73, z = 46 + i * 29 % 61; if (Math.abs(x + 41) > 8) box(x, z, .7, .7, 3, 'tree'); }
+// Mumbai Gate: four piers, three arched ways
+for (const [x, w] of [[30.5, 3], [36, 4], [46, 4], [51.5, 3]]) box(x, 85, w, 10, 12, 'sand');
+box(41, 85, 24, 10, 3, 'sand', 9); box(33, 85, 2, 10, 4, 'sand', 5); box(49, 85, 2, 10, 4, 'sand', 5);
+// Oxford University: U-shaped school with roof stairs, gym, pool, court, apartments
+box(-50, 130, 30, 8, 6, 'brick'); box(-61, 142, 8, 16, 6, 'brick'); box(-39, 142, 8, 16, 6, 'brick');
+for (let i = 1; i <= 15; i++) box(-64 + i * .6, 125, .6, 2, i * .4, 'concrete');
+box(-24, 128, 14, .6, 6, 'concrete'); box(-31, 136, .6, 16, 6, 'concrete'); box(-17, 136, .6, 16, 6, 'concrete'); box(-28.5, 144, 5, .6, 6, 'concrete'); box(-19.5, 144, 5, .6, 6, 'concrete');
+box(-68, 157, 12, .8, .4, 'concrete'); box(-68, 171, 12, .8, .4, 'concrete'); box(-74, 164, .8, 14, .4, 'concrete'); box(-62, 164, .8, 14, .4, 'concrete');
+for (const [x, z] of [[-22, 117], [-9, 117], [-8, 132], [-8, 148]]) box(x, z, 8, 7, 9, 'concrete');
+box(-22, 150.5, .3, .3, 3.5, 'rail'); box(-22, 169.5, .3, .3, 3.5, 'rail');
+box(-57, 165, .2, 14, 1.1, 'rail'); box(-37, 165, .2, 14, 1.1, 'rail'); box(-47, 172, 20, .2, 1.1, 'rail');
+// Tata Steel & Logistics: warehouse, containers, gantry crane
+box(22, 120, 20, .6, 6, 'brick'); box(12, 126, .6, 12, 6, 'brick'); box(32, 126, .6, 12, 6, 'brick'); box(15.5, 132, 7, .6, 6, 'brick'); box(28.5, 132, 7, .6, 6, 'brick');
+box(17.5, 132.5, 3, .2, 4, 'green'); box(26.5, 132.5, 3, .2, 4, 'green');
+const COL = ['red', 'blue', 'green', 'yellow'];
+for (let i = 0; i < 3; i++) for (let j = 0; j < 9; j++) { const x = 57 + i * 9, z = 116 + j * 7; box(x, z, 6, 2.6, 2.6, COL[(i + j) % 4]); if ((i + j) % 3 === 0) box(x, z, 6, 2.6, 2.6, COL[(i + j + 2) % 4], 2.6); }
+for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) box(11 + i * 10, 160 + j * 9, 6, 2.6, 2.6, COL[(i + j * 2) % 4]);
+for (const x of [34, 50]) { for (const z of [146, 154]) box(x, z, 1.2, 1.2, 16, 'yellow'); box(x, 150, 1, 8, 1, 'yellow', 16); }
+for (const z of [146, 154]) box(42, z, 19, 1.2, 1.5, 'yellow', 16);
 const river = (x, z) => z > -100 && z < -78 && Math.abs(x) > 2.8 && !(x > 18.3 && x < 21.7 && z > -84);
-const SPAWNS = [[-32,-56],[32,-68],[-30,-120],[30,-120],[0,-60],[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
-const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115]];
+const SPAWNS = [[-41,46],[-70,100],[41,46],[74,100],[-30,176],[-74,130],[45,176],[44,116],[-32,-56],[32,-68],[-30,-120],[30,-120],[0,-60],[-34,-34],[34,-34],[-34,34],[34,34],[0,-33],[0,34],[-34,0],[34,0]];
+const PICKS = [['shotgun',-12,0],['sniper',0,-28],['smg',14,12],['ar',-10,22],['pistol',24,-12],['ar',0,-70],['sniper',0,-89],['shotgun',-18,-62],['smg',14,-115],['sniper',-41,95],['smg',41,70],['ar',-50,152],['shotgun',22,126]];
 // cars: type (0 sports, 1 SUV, 2 hatchback), x, z, heading
-const CARS = [[0,-12,24,0],[1,30,8,0],[2,-30,-8,0],[1,0,-66,0],[0,-8,-115,0]];
+const CARS = [[0,-12,24,0],[1,30,8,0],[2,-30,-8,0],[1,0,-66,0],[0,-8,-115,0],[1,6,52,0],[2,-6,100,0],[0,40,122,0]];
 const P = {}, R = {};
-const solid = (x, z) => Math.abs(x) > 39.5 || z > 39.5 || z < -129.5 || river(x, z) || MAP.some(b => Math.abs(x - b[0]) < b[2] / 2 && Math.abs(z - b[1]) < b[3] / 2 && (b[5] || 0) + b[4] > .45 && (b[5] || 0) < 1.6);
+const solid = (x, z) => Math.abs(x) > (z > 41 ? 81 : 39.5) || z > 180 || z < -129.5 || river(x, z) || MAP.some(b => Math.abs(x - b[0]) < b[2] / 2 && Math.abs(z - b[1]) < b[3] / 2 && (b[5] || 0) + b[4] > .45 && (b[5] || 0) < 1.6);
 function freeCar(r, p) {
   const c = r.cars?.[p.car]; p.car = null;
-  if (c) { c.driver = null; send(r, 'cars', r.cars); }
+  p.seat = 0;
+  if (c) { if (c.driver === p.id) c.driver = null; c.riders = c.riders.filter(i => i !== p.id); send(r, 'cars', r.cars); }
   return c;
 }
 let seq = 0;
@@ -88,7 +113,7 @@ function spawn(r, p) {
   const near = s => Math.min(999, ...foes.map(f => Math.hypot(f.p[0] - s[0], f.p[2] - s[1])));
   const taken = s => alive.some(m => Math.hypot(m.p[0] - s[0], m.p[2] - s[1]) < 2);
   // Blue starts around Clock Tower, Red around Saraighat Bridge, free for all uses both
-  const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 : p.team === 1 ? s[1] < -50 : true);
+  const side = SPAWNS.filter(s => p.team === 0 ? s[1] > -36 && s[1] < 41 : p.team === 1 ? s[1] < -50 : true);
   const s = side.sort((a, b) => taken(a) - taken(b) || near(b) - near(a))[0];
   freeCar(r, p);
   Object.assign(p, { p: [s[0], 0, s[1]], hp: 100, st: 0, yaw: Math.atan2(s[0], s[1]), safe: Date.now() + 2500,
@@ -103,12 +128,12 @@ function start(r) {
   r.picks = PICKS.map(k => [...k]);
   members(r).forEach(p => { p.score = 0; p.hp = 0; p.guns = [...p.load]; p.cur = p.guns[0];
     p.team = size === 'ffa' ? p.id : size[0] === 'm' ? +(order.indexOf(p.id) >= order.length / 2) : r.team[p.id]; });
-  r.cars = CARS.map(([t, x, z, yaw], i) => ({ i, t, x, z, yaw, fuel: 100, driver: null, last: 0 }));
+  r.cars = CARS.map(([t, x, z, yaw], i) => ({ i, t, x, z, yaw, fuel: 100, driver: null, riders: [], last: 0 }));
   members(r).forEach(p => p.car = null);
   send(r, 'start', { map: MAP, picks: r.picks, houses: HOUSES, cars: r.cars });
   members(r).forEach(p => spawn(r, p));
 }
-const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, car: p.car, t: p.team, ts: r.score[p.team] || 0 }));
+const snap = r => members(r).map(p => ({ id: p.id, name: p.name, p: p.p, yaw: p.yaw, st: p.st, hp: p.hp, score: p.score, c: p.char, j: p.j, car: p.car, seat: p.seat, t: p.team, ts: r.score[p.team] || 0 }));
 function end(r, winner) { r.on = false; send(r, 'state', snap(r)); send(r, 'over', winner); }
 function leave(p) {
   const r = R[p.room]; if (!r) return;
@@ -122,6 +147,14 @@ function leave(p) {
     if (r.on && new Set(members(r).map(m => m.team)).size < 2) end(r, label(members(r)[0]));
   }
   online();
+}
+function die(r, p, q, verb) {
+  freeCar(r, q); io.to(q.id).emit('note', 'Respawning in 3s'); send(r, 'feed', p.name + ' ' + verb + ' ' + q.name);
+  const m = r.match;
+  setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
+  if (p.team === q.team) return; // no point for a teammate
+  p.score++; r.score[p.team] = (r.score[p.team] || 0) + 1; io.to(p.id).emit('kill', q.name);
+  if (r.on && r.score[p.team] >= r.points) end(r, label(p));
 }
 // runs fn later only if the same life in the same match is still going
 function later(r, p, ms, fn) {
@@ -171,14 +204,30 @@ io.on('connection', s => {
     if (!c) return;
     c.driver = p.id; p.car = c.i; c.last = Date.now(); p.busy = 0; send(r, 'cars', r.cars);
   });
+  on('sit', () => {
+    const r = live(); if (!r || p.car != null) return;
+    const c = r.cars.find(c => c.riders.length < 3 && Math.hypot(c.x - p.p[0], c.z - p.p[2]) < 4);
+    if (!c) return;
+    c.riders.push(p.id); p.car = c.i; p.seat = 1; p.st = 1; p.p = [c.x, 0, c.z]; send(r, 'cars', r.cars);
+  });
   on('drive', d => {
-    const r = live(); if (!r || p.car == null || !d.every(Number.isFinite)) return;
+    const r = live(); if (!r || p.car == null || p.seat || !d.every(Number.isFinite)) return;
     const [x, z, yaw, speed, boost] = d, c = r.cars[p.car], now = Date.now(), dt = Math.min((now - c.last) / 1000, .5);
     c.last = now;
     const max = (c.fuel > 0 ? 32 : 10) * dt + 1;
     if (Math.abs(speed) > .5) c.fuel = Math.max(0, c.fuel - dt * (boost ? 3 : 1));
     if (Math.hypot(x - c.x, z - c.z) > max || solid(x, z)) return;
     c.x = x; c.z = z; c.yaw = yaw; p.p = [x, 0, z]; p.yaw = yaw; p.st = 1; p.j = false;
+    c.riders.forEach(i => { if (P[i]) P[i].p = [x, 0, z]; });
+    // anyone on foot in the way of a moving car gets hurt, teammates too
+    const v = Math.min(Math.abs(speed), 30);
+    if (v > 4) for (const q of members(r)) {
+      if (q === p || q.car != null || q.hp <= 0 || now < q.safe || now - (q.rammed || 0) < 1000 || q.p[1] > 1.5) continue;
+      const dx = q.p[0] - x, dz = q.p[2] - z;
+      if (Math.abs(dx * Math.cos(yaw) - dz * Math.sin(yaw)) > 1.35 || Math.abs(dx * Math.sin(yaw) + dz * Math.cos(yaw)) > 2.6) continue;
+      q.rammed = now; q.hp = Math.max(0, q.hp - Math.round(v * 3)); me(q); io.to(q.id).emit('hurt');
+      if (!q.hp) die(r, p, q, 'ran over');
+    }
   });
   on('exit', () => {
     const r = live(); if (!r || p.car == null) return;
@@ -223,7 +272,7 @@ io.on('connection', s => {
     send(r, 'picks', r.picks); me(p);
   });
   on('shoot', dir => {
-    const r = live(); if (!r || p.car != null) return;
+    const r = live(); if (!r || (p.car != null && !p.seat)) return;
     const [dmg, gap, , , , spread, pellets] = W[p.cur], a = p.ammo[p.cur], now = Date.now();
     const len = Math.hypot(...dir);
     if (!len || !a[0] || now - p.last < gap * .85) return;
@@ -243,13 +292,7 @@ io.on('connection', s => {
     }
     for (const [q, total] of hits) {
       q.hp = Math.max(0, Math.round(q.hp - total)); me(q); s.emit('hit'); io.to(q.id).emit('hurt');
-      if (q.hp) continue;
-      freeCar(r, q);
-      p.score++; r.score[p.team] = (r.score[p.team] || 0) + 1; s.emit('kill', q.name); send(r, 'feed', p.name + ' eliminated ' + q.name);
-      io.to(q.id).emit('note', 'Respawning in 3s');
-      const m = r.match;
-      setTimeout(() => { if (r.on && r.match === m && q.room === r.key) spawn(r, q); }, 3000);
-      if (r.on && r.score[p.team] >= r.points) end(r, label(p));
+      if (!q.hp) die(r, p, q, 'eliminated');
     }
     if (p.room) me(p);
   });
